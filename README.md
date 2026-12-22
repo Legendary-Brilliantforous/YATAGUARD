@@ -50,7 +50,7 @@ eye-style logo; status colors come from the theme tokens.
 * **Malware (MAL-8xx)** — hidden executables/scripts in user-writable
   locations, crypto-miner/botnet process signatures, ransomware notes and
   encrypted-file names, bloatware/telemetry services and packages, plus
-  optional signature scanning when ClamAV or YARA is installed.
+  optional maintained signature-rule scanning.
 * **Exposure (EXP-10xx)** — kernel attack-surface switches (user namespaces,
   userfaultfd, io_uring), polkit rules and sensitive `/etc` ownership/mode
   auditing.
@@ -212,7 +212,7 @@ crates/
 docs/
   CHECKS.md         generated full check reference
   ARCHITECTURE.md   engine, scoring, GUI, schema, resource limits
-  PRIOR-ART.md      what we learned from Lynis, rkhunter, ClamAV, etc.
+  PRIOR-ART.md      benchmark notes from comparable security products.
 scripts/
   gen-checks-doc.py generate docs/CHECKS.md from `yata-cli list --json`
 ```
@@ -223,9 +223,8 @@ scripts/
   fix and references.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — engine flow, deadlines,
   privilege model, scoring, JSON schema, resource budget.
-* [docs/PRIOR-ART.md](docs/PRIOR-ART.md) — how Yata Guard relates to Lynis,
-  rkhunter, ClamAV, UFW, fail2ban, AIDE, unattended-upgrades, OpenSCAP and
-  the Windows Security experience, and what is still missing.
+* [docs/PRIOR-ART.md](docs/PRIOR-ART.md) — benchmark-only comparison with
+  established Linux security tools and desktop-security experiences.
 * [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, check/remediation
   rules, test requirements and pull-request expectations.
 
@@ -234,7 +233,7 @@ scripts/
 Yata Guard is under active development. Known gaps, also listed in
 `docs/PRIOR-ART.md`:
 
-* no file-integrity hash baseline yet (AIDE/Tripwire-style),
+* no file-integrity hash baseline yet,
 * no signature-backed malware or rootkit database (the checks report scanner
   presence and freshness instead),
 * no background daemon or live monitoring,

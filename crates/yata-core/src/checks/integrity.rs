@@ -374,7 +374,7 @@ crate::declare_check!(
         privilege: Privilege::User,
         why: "Classic rootkits hide in the same handful of places and redirect the kernel's module loader. These are quick, cheap indicators, not a full rootkit scan.",
         remediation: "If a file is found, do not delete it in a hurry; identify its package with `dpkg -S PATH`. A modified modprobe path means the kernel was likely tampered with; reinstall or investigate offline.",
-        references: &["https://www.chkrootkit.org/", "https://rkhunter.sourceforge.net/"],
+        references: &["https://wiki.archlinux.org/title/Rootkit", "https://manpages.ubuntu.com/manpages/noble/man8/dpkg.8.html"],
         tags: &["rootkit", "artifacts", "kernel"],
     }
 );

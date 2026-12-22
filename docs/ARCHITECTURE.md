@@ -245,7 +245,7 @@ for scripts:
 
 * Malware detection is heuristic plus optional engines: hidden executables,
   known miner/botnet process signatures and ransomware naming conventions.
-  Signature scanning (ClamAV, YARA) runs only when the binary is installed,
+  Signature and pattern-rule scanning run only when supported local engines are installed,
   and package verification (dpkg --verify / debsums / rpm -Va) and drive
   health (SMART) are likewise optional and degrade to informational checks.
 * No background daemon or real-time monitoring; scans are on demand.

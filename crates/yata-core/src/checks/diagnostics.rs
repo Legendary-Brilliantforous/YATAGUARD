@@ -313,8 +313,8 @@ crate::declare_check!(
         severity: Severity::Medium,
         privilege: Privilege::User,
         why: "Hundreds of failed logins mean something is guessing credentials on an exposed service. A successful password login for root is worse.",
-        remediation: "Disable password logins (see the SSH check), install fail2ban or use key-only access, and inspect `sudo journalctl -u ssh -n 100` for the source addresses.",
-        references: &["https://www.fail2ban.org/"],
+        remediation: "Disable password logins (see the SSH check), enable a maintained login-rate protection tool or firewall ban policy, and inspect `sudo journalctl -u ssh -n 100` for the source addresses.",
+        references: &["https://www.ssh.com/academy/ssh/journalctl"],
         tags: &["logs", "authentication", "brute-force"],
     }
 );

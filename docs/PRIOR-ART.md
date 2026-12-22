@@ -216,9 +216,10 @@ confirmation; unsupported findings keep a recommended command and explanation.
 Honest limitations, in rough priority order:
 
 1. **File-integrity baseline.** Record hashes of critical files and report
-   changes, AIDE-style, with an explicit "accept new baseline" action.
-2. **Signature-backed rootkit and malware checks.** Use rkhunter/rkhunter and
-   full ClamAV/YARA databases instead of the current heuristic packs.
+   changes, with an explicit "accept new baseline" action.
+2. **Signature-backed rootkit and malware checks.** Build or integrate a
+   maintained signature database as a Yata Guard-owned engine instead of relying
+   only on current heuristic packs.
 3. **Remediation previews.** Generate a diff and a command list for the operator
    to review, still without applying it automatically.
 4. **Live monitoring.** An optional tray/daemon mode for new listening ports,

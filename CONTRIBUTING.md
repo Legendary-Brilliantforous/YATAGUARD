@@ -42,7 +42,7 @@ Requirements:
 - a Linux development machine or VM;
 - an X11 or Wayland session for GUI work;
 - `rustfmt` and Clippy;
-- optional platform tools may be needed for targeted tests (for example `systemctl`, `sysctl`, `ufw`, or `ClamAV`).
+- optional platform tools may be needed for targeted tests (for example `systemctl`, `sysctl`, `ufw`, or a maintained signature scanner).
 
 From the repository root:
 

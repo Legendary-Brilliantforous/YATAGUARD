@@ -11,7 +11,7 @@ Yata Guard ships **54 security checks** in ten categories. Scans are read-only: 
 | `MAL-801` | Hidden executables and scripts | Malware | High | normal user |
 | `MAL-802` | Malware and miner process indicators | Malware | Critical | normal user |
 | `MAL-803` | Signature scan of high-risk folders | Malware | High | normal user |
-| `MAL-804` | YARA rules for high-risk files | Malware | High | normal user |
+| `MAL-804` | Pattern rules for high-risk files | Malware | High | normal user |
 | `MAL-805` | Ransomware notes and encrypted files | Malware | Critical | normal user |
 | `MAL-806` | Bloatware and telemetry services | Malware | Low | normal user |
 | `EXP-1001` | Kernel attack-surface switches | Exposure | High | normal user |
@@ -96,21 +96,21 @@ _Malware, bloatware and active threat indicators._
 
 **Severity:** High · **Runs as:** normal user · **Tags:** `malware`, `clamav`, `signatures`, `antivirus`
 
-**Why it matters.** Signature engines catch known malware families that heuristics miss. If ClamAV is installed, scanning temporary folders, shared memory and Downloads is the highest-value quick pass you can automate.
+**Why it matters.** Signature engines catch known malware families that heuristics miss. A maintained signature scanner for temporary folders, shared memory and Downloads is a high-value quick pass.
 
-**Recommended fix.** If ClamAV is missing, install it with `sudo apt install clamav` (or your distribution's package), run `sudo freshclam`, then rescan. If a detection is reported, isolate the file and do not open it; submit it to a malware analysis service if needed.
+**Recommended fix.** If a signature scanner is missing, install a maintained package for your distribution, refresh its database, and rescan. If it reports a detection, isolate the file and do not open it; submit it only to a trusted malware analysis service.
 
 **References**
 
 - <https://docs.clamav.net/manual/Usage/Scanning.html>
 
-### `MAL-804` YARA rules for high-risk files
+### `MAL-804` Pattern rules for high-risk files
 
 **Severity:** High · **Runs as:** normal user · **Tags:** `malware`, `yara`, `rules`, `signatures`
 
-**Why it matters.** YARA rules describe suspicious byte patterns and strings. A small local rule pack catches launcher scripts, webshells and loader stubs that signature databases may not list yet.
+**Why it matters.** Local byte and string rules can catch launcher scripts, webshells and loader stubs that broad signature databases may not list yet.
 
-**Recommended fix.** Install YARA (`sudo apt install yara`) and place `.yar`/`.yara` rule files in `/etc/yata-guard/rules` (or `~/.config/yata-guard/rules` for user rules). Community packs such as the YARA-Rules repository are a good start; review rules before adding them.
+**Recommended fix.** Install a local pattern-rule engine for your distribution and place reviewed `.yar`/`.yara` rule files in `/etc/yata-guard/rules` (or `~/.config/yata-guard/rules`). Review every rule pack before adding it.
 
 **References**
 
@@ -386,7 +386,7 @@ _Patching, signatures and time._
 
 **Why it matters.** Linux malware is real, and a scanner is also a safety net when you share files with Windows machines. An outdated signature database is nearly useless.
 
-**Recommended fix.** Install ClamAV (`sudo apt install clamav clamav-daemon`), enable `clamav-freshclam`, and scan downloads monthly. It detects Windows malware too, so it protects people you send files to.
+**Recommended fix.** Install a signature scanner for your distribution, refresh its database regularly, and scan downloads and shared folders. Choose a maintained package and review detections before removing files.
 
 **References**
 
@@ -660,8 +660,8 @@ _File permissions, corruption and tamper indicators._
 
 **References**
 
-- <https://www.chkrootkit.org/>
-- <https://rkhunter.sourceforge.net/>
+- <https://wiki.archlinux.org/title/Rootkit>
+- <https://manpages.ubuntu.com/manpages/noble/man8/dpkg.8.html>
 
 ### `INT-605` Executables in temporary directories
 
@@ -745,11 +745,11 @@ _Health, storage and failed services._
 
 **Why it matters.** Hundreds of failed logins mean something is guessing credentials on an exposed service. A successful password login for root is worse.
 
-**Recommended fix.** Disable password logins (see the SSH check), install fail2ban or use key-only access, and inspect `sudo journalctl -u ssh -n 100` for the source addresses.
+**Recommended fix.** Disable password logins (see the SSH check), enable a maintained login-rate protection tool or firewall ban policy, and inspect `sudo journalctl -u ssh -n 100` for the source addresses.
 
 **References**
 
-- <https://www.fail2ban.org/>
+- <https://www.ssh.com/academy/ssh/journalctl>
 
 ### `DIA-705` System logging health
 

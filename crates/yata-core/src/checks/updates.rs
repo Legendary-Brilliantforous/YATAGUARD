@@ -356,7 +356,7 @@ crate::declare_check!(
         severity: Severity::Medium,
         privilege: Privilege::User,
         why: "Linux malware is real, and a scanner is also a safety net when you share files with Windows machines. An outdated signature database is nearly useless.",
-        remediation: "Install ClamAV (`sudo apt install clamav clamav-daemon`), enable `clamav-freshclam`, and scan downloads monthly. It detects Windows malware too, so it protects people you send files to.",
+        remediation: "Install a signature scanner for your distribution, refresh its database regularly, and scan downloads and shared folders. Choose a maintained package and review detections before removing files.",
         references: &["https://docs.clamav.net/"],
         tags: &["clamav", "malware", "signatures"],
     }
@@ -370,7 +370,7 @@ fn run_malware_scanner(ctx: &ScanContext) -> CheckOutcome {
     if !installed {
         tally.record(Status::Warning);
         details.push(
-            Detail::new("ClamAV", "not installed")
+            Detail::new("Signature scanner", "not installed")
                 .with_status(Status::Warning)
                 .with_note("a scanner is optional on Linux but useful for shared files"),
         );
@@ -389,7 +389,7 @@ fn run_malware_scanner(ctx: &ScanContext) -> CheckOutcome {
     );
     details.push(
         Detail::new(
-            "ClamAV",
+            "Signature scanner",
             version.out().lines().next().unwrap_or("installed"),
         )
         .with_status(Status::Pass),
@@ -435,7 +435,7 @@ fn run_malware_scanner(ctx: &ScanContext) -> CheckOutcome {
     }
 
     if service_active(ctx, "clamav-freshclam") || service_active(ctx, "clamav-daemon") {
-        details.push(Detail::new("ClamAV services", "active").with_status(Status::Pass));
+        details.push(Detail::new("Signature scanner services", "active").with_status(Status::Pass));
     }
 
     CheckOutcome {
