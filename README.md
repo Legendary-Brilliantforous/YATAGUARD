@@ -25,22 +25,6 @@ eye-style logo; status colors come from the theme tokens.
 * **54 read-only checks** in ten categories: Malware, Exposure, System,
   Access, Updates, Persistence, Network, Devices, Integrity, Diagnostics.
   See [`docs/CHECKS.md`](docs/CHECKS.md) for the full reference.
-
-New domains in this milestone:
-
-* **Malware (MAL-8xx)** — hidden executables/scripts in user-writable
-  locations, crypto-miner/botnet process signatures, ransomware notes and
-  encrypted-file names, bloatware/telemetry services and packages, plus
-  optional signature scanning when ClamAV or YARA is installed.
-* **Exposure (EXP-10xx)** — kernel attack-surface switches (user namespaces,
-  userfaultfd, io_uring), polkit rules and sensitive `/etc` ownership/mode
-  auditing.
-* **Devices (USB-9xx)** — USBGuard policy, connected USB devices (keyboard +
-  storage composite detection), removable storage mount hardening and udev
-  rule integrity.
-* **Integrity (INT-60x/61x)** — package file verification (`dpkg --verify`
-  on critical packages, or `debsums -c` when available) and filesystem/drive
-  error signals (ext error counters, SMART, kernel I/O messages).
 * **A score and grade.** Severity-weighted (Critical 10, High 6, Medium 3,
   Low 1, Info 0); a pass earns the full weight, a warning earns 45%, a failure
   earns nothing, and informational/skipped checks are left out. A ≥ 90,
@@ -53,6 +37,22 @@ New domains in this milestone:
   clap-based CLI for scripts and servers. Both produce the same JSON schema.
 * **No network, no telemetry.** Checks only read local files, `/proc`,
   `/sys` and local tools.
+
+### New threat domains in this milestone
+
+* **Malware (MAL-8xx)** — hidden executables/scripts in user-writable
+  locations, crypto-miner/botnet process signatures, ransomware notes and
+  encrypted-file names, bloatware/telemetry services and packages, plus
+  optional signature scanning when ClamAV or YARA is installed.
+* **Exposure (EXP-10xx)** — kernel attack-surface switches (user namespaces,
+  userfaultfd, io_uring), polkit rules and sensitive `/etc` ownership/mode
+  auditing.
+* **Devices (USB-9xx)** — USBGuard policy, connected USB devices (keyboard +
+  storage composite detection), removable storage mount hardening and udev
+  rule integrity.
+* **Integrity (INT-60x/61x)** — package verification (`dpkg --verify`,
+  debsums, rpm) and filesystem/drive error signals (ext counters, SMART,
+  kernel I/O messages).
 
 ## Quick start
 
