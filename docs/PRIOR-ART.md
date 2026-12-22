@@ -158,9 +158,9 @@ Yata Guard is a first-pass health check, not an auditor.
 
 ### Windows Security (the UX benchmark)
 
-The target user is coming from Windows, where security status is one screen:
-a score or shield, a short list of recommended actions, and a "fix" button per
-item. Linux tooling usually hands that user a 300-line log.
+The design was benchmarked against Windows Security UX, where security status
+is one screen: a score or shield, a short list of recommended actions, and a
+"fix" button per item. Linux tooling usually hands the user a 300-line log.
 
 Borrowed:
 
