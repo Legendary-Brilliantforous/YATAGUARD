@@ -18,8 +18,8 @@ added over time.
 
 ![Yata Guard desktop app](docs/screenshot.png)
 
-The desktop UI uses a dark green-ink theme with a sea-glass accent and an
-eye-style logo; status colors come from the theme tokens.
+The desktop UI uses premium navy and charcoal surfaces with an emerald/teal
+accent and an eye-style logo; status colors come from the theme tokens.
 
 ## What it does
 

@@ -94,7 +94,7 @@ export component PrimaryButton inherits Rectangle {
     callback clicked();
     height: 38px;
     border-radius: 9px;
-    background: ta.pressed ? #2AA98C : (ta.has-hover ? @linear-gradient(180deg, #C9F9E6 0%, #4FE3B0 100%) : @linear-gradient(180deg, #8FF5D9 0%, #4FE3B0 100%));
+    background: ta.pressed ? #168F70 : (ta.has-hover ? @linear-gradient(180deg, #86ECD1 0%, #20C997 100%) : @linear-gradient(180deg, #42B8D5 0%, #20C997 100%));
     animate background { duration: 120ms; }
 
     ta := TouchArea {
@@ -124,7 +124,7 @@ export component GhostButton inherits Rectangle {
     height: 38px;
     border-radius: 9px;
     border-width: 1px;
-    border-color: root.accent ? #4FE3B044 : Theme.line;
+    border-color: root.accent ? #20C99744 : Theme.line;
     background: ta.has-hover ? #FFFFFF0F : #FFFFFF07;
     opacity: root.usable ? 1 : 0.45;
     animate background { duration: 120ms; }
@@ -200,7 +200,7 @@ export component ScoreRing inherits Rectangle {
         width: parent.width - 20px;
         height: parent.height - 20px;
         border-radius: self.width / 2;
-        background: @linear-gradient(180deg, #12211D 0%, #0B1714 100%);
+        background: @linear-gradient(180deg, Theme.panel-hi 0%, Theme.card 100%);
         border-width: 1px;
         border-color: #FFFFFF0A;
     }
@@ -350,7 +350,7 @@ export component NavItem inherits Rectangle {
     callback picked();
     height: 32px;
     border-radius: 8px;
-    background: root.active ? #4FE3B014 : (ta.has-hover ? #FFFFFF08 : transparent);
+    background: root.active ? #20C99714 : (ta.has-hover ? #FFFFFF08 : transparent);
     animate background { duration: 120ms; }
 
     Rectangle {
@@ -395,9 +395,9 @@ export component CheckRow inherits Rectangle {
     callback picked();
     height: 66px;
     border-radius: 10px;
-    background: root.selected ? #12211D : (ta.has-hover ? #12211D : #0B1714);
+    background: root.selected ? Theme.panel-hi : (ta.has-hover ? Theme.panel-hi : Theme.card);
     border-width: 1px;
-    border-color: root.selected ? #4FE3B066 : #FFFFFF0A;
+    border-color: root.selected ? #20C99766 : Theme.line;
     animate background { duration: 100ms; }
 
     ta := TouchArea {

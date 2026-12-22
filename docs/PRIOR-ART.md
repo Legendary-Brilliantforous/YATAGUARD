@@ -196,7 +196,7 @@ confirmation; unsupported findings keep a recommended command and explanation.
   the score comes from.
 * **A real desktop experience.** Dark, quiet, keyboard-friendly enough for a
   first scan; no terminal required to understand the result. The UI carries
-  a sea-glass accent and an eye-style mark after the rebrand.
+  a navy, charcoal and emerald/teal visual system with an eye-style mark.
 * **Heuristic threat detection.** Malware, exposure and USB domains are
   covered by read-only heuristics (hidden executables, miner/botnet process
   signatures, ransomware naming, sysctl exposure, udev rule risk, composite

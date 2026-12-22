@@ -180,9 +180,9 @@ The window is driven by plain properties and three model arrays:
 * `priorities`: failures, reviews and errors sorted by severity.
 * plus flat properties for the selected check (`sel-*`) and the summary cards.
 
-The theme is defined in `ui/theme.slint`: deep green-ink surfaces with a
-sea-glass mint accent and an eye-style logo mark; status colors are provided
-through `Theme.status-color`, `Theme.status-bg` and `Theme.grade-color`.
+The theme is defined in `ui/theme.slint`: premium navy and charcoal surfaces
+with an emerald/teal accent and an eye-style logo mark; status colors are
+provided through `Theme.status-color`, `Theme.status-bg` and `Theme.grade-color`.
 
 Selecting a check updates the detail panel directly; no rescan is needed.
 Switching views (sidebar category or *All checks*) selects the worst finding in

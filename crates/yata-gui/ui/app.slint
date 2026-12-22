@@ -11,7 +11,7 @@ component CategoryRow inherits Rectangle {
     callback picked();
     height: 78px;
     border-radius: 12px;
-    background: ta.has-hover ? #12211D : #0B1714;
+    background: ta.has-hover ? Theme.panel-hi : Theme.card;
     border-width: 1px;
     border-color: ta.has-hover ? #FFFFFF16 : #FFFFFF0A;
     animate background { duration: 120ms; }
@@ -74,7 +74,7 @@ component CategoryRow inherits Rectangle {
             Rectangle {
                 height: 5px;
                 border-radius: 3px;
-                background: #122019;
+                background: Theme.line-soft;
                 Rectangle {
                     width: (parent.width * root.cat.pct) / 100;
                     height: 100%;
@@ -233,12 +233,12 @@ export component AppWindow inherits Window {
                         text: "Yata Guard";
                         color: Theme.text;
                         font-family: "Inter";
-                        font-size: 17px;
-                        font-weight: 700;
-                        letter-spacing: 0.2px;
+                        font-size: 18px;
+                        font-weight: 750;
+                        letter-spacing: 0.1px;
                     }
                     Text {
-                        text: "Linux security & system center";
+                        text: "Protection Center";
                         color: Theme.mute;
                         font-family: "Inter";
                         font-size: 10.5px;
@@ -258,7 +258,7 @@ export component AppWindow inherits Window {
                     padding-left: 12px;
                     padding-top: 2px;
                     Text {
-                        text: "OVERVIEW";
+                        text: "PROTECTION";
                         color: Theme.mute;
                         font-family: "Inter";
                         font-size: 9.5px;
@@ -268,7 +268,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { height: 2px; background: transparent; }
                 NavItem {
-                    label: "Security overview";
+                    label: "Overview";
                     trailing: root.has-report ? root.score-text : "";
                     tone: root.tone;
                     active: root.view == "overview";
@@ -294,7 +294,7 @@ export component AppWindow inherits Window {
                     padding-left: 12px;
                     padding-top: 2px;
                     Text {
-                        text: "CATEGORIES";
+                        text: "SYSTEM";
                         color: Theme.mute;
                         font-family: "Inter";
                         font-size: 9.5px;
@@ -427,9 +427,9 @@ export component AppWindow inherits Window {
                     if root.scanning : Rectangle {
                         height: 30px;
                         border-radius: 15px;
-                        background: #4FE3B014;
+                        background: #20C99714;
                         border-width: 1px;
-                        border-color: #4FE3B033;
+                        border-color: #20C99733;
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 14px;
@@ -472,12 +472,12 @@ export component AppWindow inherits Window {
             // Transient notice
             if root.notice != "" : Rectangle {
                 height: 36px;
-                background: #4FE3B010;
+                background: #20C99710;
                 Rectangle {
                     y: parent.height - 1px;
                     width: 100%;
                     height: 1px;
-                    background: #4FE3B01F;
+                    background: #20C9971F;
                 }
                 HorizontalLayout {
                     padding-left: 28px;
@@ -538,11 +538,11 @@ export component AppWindow inherits Window {
                             padding-bottom: 28px;
                             spacing: 16px;
 
-                            // Hero
+                            // Protection overview
                             Rectangle {
                                 height: 240px;
                                 border-radius: 16px;
-                                background: @linear-gradient(125deg, #122019 0%, #0B1714 55%, #101A15 100%);
+                                background: @linear-gradient(125deg, #17243A 0%, #111C2E 58%, #10251F 100%);
                                 border-width: 1px;
                                 border-color: #FFFFFF0F;
                                 clip: true;
@@ -612,6 +612,35 @@ export component AppWindow inherits Window {
                                 StatChip { value: root.info-text; label: "INFO"; status: "info"; }
                             }
 
+                            Rectangle {
+                                height: 54px;
+                                border-radius: 11px;
+                                background: #111C2E;
+                                border-width: 1px;
+                                border-color: #263650;
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    spacing: 12px;
+                                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.blue; }
+                                    Text {
+                                        text: root.live-summary;
+                                        color: Theme.text;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: "Live health";
+                                        color: Theme.blue;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
                             // Needs attention
                             if root.has-report && root.priorities.length > 0 : VerticalLayout {
                                 spacing: 9px;
@@ -642,9 +671,9 @@ export component AppWindow inherits Window {
                             if root.has-report && root.priorities.length == 0 : Rectangle {
                                 height: 64px;
                                 border-radius: 12px;
-                                background: #4FE3B00D;
+                                background: #20C9970D;
                                 border-width: 1px;
-                                border-color: #4FE3B033;
+                                border-color: #20C99733;
                                 HorizontalLayout {
                                     padding-left: 18px;
                                     padding-right: 18px;
@@ -769,7 +798,12 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Rectangle { height: 1px; background: Theme.line-soft; }
-                            Text { text: "Processes"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text { text: "Processes"; color: Theme.text; font-size: 15px; font-weight: 700; horizontal-stretch: 1; }
+                                Text { text: "Sorted by memory"; color: Theme.mute; font-size: 11px; vertical-alignment: center; }
+                            }
+
                             for proc in root.processes : Rectangle {
                                 height: 48px; border-radius: 8px; background: ta.has-hover ? Theme.panel-hi : Theme.card;
                                 ta := TouchArea {}
@@ -807,7 +841,7 @@ export component AppWindow inherits Window {
                     if root.view == "updates" : ScrollView {
                         width: 100%; height: 100%;
                         VerticalLayout { padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px; spacing: 12px;
-                            Rectangle { height: 82px; border-radius: 12px; background: #4FE3B00D; border-width: 1px; border-color: #4FE3B033;
+                            Rectangle { height: 82px; border-radius: 12px; background: #20C9970D; border-width: 1px; border-color: #20C99733;
                                 VerticalLayout { padding: 16px; alignment: center; spacing: 4px;
                                     Text { text: root.system-update-summary; color: Theme.accent-bright; font-size: 16px; font-weight: 700; }
                                     Text { text: "Updates are never installed automatically."; color: Theme.dim; font-size: 11.5px; }
@@ -1067,9 +1101,9 @@ export component AppWindow inherits Window {
 
                                 if root.sel-remediation != "" : Rectangle {
                                     border-radius: 12px;
-                                    background: #4FE3B00C;
+                                    background: #20C9970C;
                                     border-width: 1px;
-                                    border-color: #4FE3B026;
+                                    border-color: #20C99726;
                                     VerticalLayout {
                                         padding: 16px;
                                         spacing: 12px;
