@@ -88,10 +88,11 @@ def main() -> None:
     add("# Check reference")
     add("")
     add(
-        f"Yata Guard ships **{len(checks)} read-only checks** in ten categories. "
-        "A scan never changes the machine: every check only reads files, "
-        "configuration and process state, and every finding carries guidance "
-        "you apply yourself."
+        f"Yata Guard ships **{len(checks)} security checks** in ten categories. "
+        "Scans are read-only: every check only reads files, configuration and "
+        "process state. Findings carry plain-language guidance, and supported "
+        "fixes can be applied explicitly through the desktop app or "
+        "`yata-cli fix <ID>`."
     )
     add("")
     add(

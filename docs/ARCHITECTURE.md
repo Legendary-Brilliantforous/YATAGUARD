@@ -16,9 +16,12 @@ YataGuard/
 
 ## Design constraints
 
-1. **Read-only.** Checks never write, delete, stop a service or change a
-   setting. Remediation is text in the report. The only write the tools perform
-   is an explicit report export chosen by the operator.
+1. **Read-only scanning, confirmed remediation.** Checks never write, delete,
+   stop a service or change a setting. Supported findings can trigger an
+   explicit fix through `yata-cli fix <ID>` or the GUI; fixing requires
+   administrator authentication and confirmation. The tools can otherwise
+   write only a report export or remediation configuration chosen by the
+   operator.
 2. **Bounded resources.** A scan has a hard worker count, per-check deadline,
    overall deadline, command timeout and capped reads. A misbehaving check
    cannot stall the UI or exhaust memory.
@@ -35,7 +38,8 @@ YataGuard/
 | `model` | `Status`, `Severity`, `Category`, `CheckMeta`, `CheckOutcome`, `CheckReport`, `Summary`, `ScanReport`. Serde types for the JSON schema. |
 | `context` | `HostInfo` detection and `ScanContext`, the read-only environment handed to checks. Holds deadlines, cancellation flag, command budget and home directories. |
 | `engine` | Parallel runner, progress callbacks, cancellation fill-in, summary computation. |
-| `checks` | Seven modules, one per category, plus the registry and `declare_check!` macro. |
+| `checks` | Ten security-domain modules, the registry and `declare_check!` macro. |
+| `remediate` | Explicit, idempotent fixes for supported check IDs. Remediation never runs automatically and requires administrator privileges for system changes. |
 | `util` | Capped file reads, sysctl access, `which`, file facts, mode strings, ISO 8601 formatting and the timeout-aware command runner. |
 
 ### Data flow

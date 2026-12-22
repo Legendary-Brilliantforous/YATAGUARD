@@ -12,8 +12,10 @@ differs.
 Lynis is a shell-based security audit for Unix and Linux. It runs hundreds of
 tests across boot, kernel, authentication, logging, firewalls, file permissions,
 malware scanners and more, then prints a **hardening index** with suggestions.
-It is read-only by design: it reports, it does not fix. It wants root for full
-coverage, writes a detailed log, and is usually run from cron or CI.
+It is read-only during scanning and mainly reports findings rather than fixing them.
+Yata Guard follows that safe-audit model but adds explicit, confirmed Fix actions
+for supported settings. Lynis wants root for full coverage, writes a detailed log,
+and is usually run from cron or CI.
 
 Borrowed:
 
@@ -167,8 +169,9 @@ Borrowed:
 * One headline score, one list of things to look at, plain-language reasons.
 * The notion that "no action needed" is a valid and reassuring result.
 
-Differences: Yata Guard is read-only on purpose. There is no "fix" button that
-silently changes the system; there is a recommended command and an explanation.
+Differences: Yata Guard scans are read-only and never change the system silently.
+Supported findings have an explicit Fix action that requires authentication and
+confirmation; unsupported findings keep a recommended command and explanation.
 
 ## Comparison at a glance
 

@@ -2,7 +2,8 @@
 //!
 //! The UI thread only renders state. A background thread runs the same
 //! [`yata_core::engine`] scan the CLI uses and sends progress and the final
-//! report back through Slint's event loop. Every check is read-only.
+//! report back through Slint's event loop. Every check is read-only; fixes
+//! run only through explicit, administrator-authenticated user actions.
 
 slint::include_modules!();
 
@@ -381,7 +382,7 @@ fn refresh_summary(ui: &AppWindow, state: &State) {
         ui.set_checks_trailing("".into());
         ui.set_hero_title("Your machine at a glance".into());
         ui.set_hero_blurb(
-            "Yata Guard inspects this Linux machine with read-only checks. Nothing is changed, and every finding comes with a recommended fix."
+            "Yata Guard inspects this Linux machine with read-only checks. Findings have recommended fixes that run only after your confirmation."
                 .into(),
         );
         ui.set_hero_meta("".into());
@@ -571,7 +572,7 @@ fn refresh_all(ui: &AppWindow, state: &State) {
         })
         .unwrap_or(0);
     ui.set_visible_checks(ModelRc::new(VecModel::from(visible)));
-    ui.set_category_count(format!("{} categories · read-only", Category::ALL.len()).into());
+    ui.set_category_count(format!("{} categories · scans read-only", Category::ALL.len()).into());
     ui.set_list_heading(
         if state.report.is_some() {
             "Worst findings first. Select a check to see evidence and the recommended fix."
@@ -925,6 +926,40 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_request_export(move || {
             if let Some(app) = weak.upgrade() {
                 export_report(&app);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_request_fix(move |id: SharedString| {
+            let id = id.to_string();
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("yata-guard"));
+            let cli_path = exe.parent().map(|p| p.join("yata-cli")).unwrap_or_else(|| PathBuf::from("yata-cli"));
+            let status = std::process::Command::new("pkexec")
+                .arg(&cli_path)
+                .arg("fix")
+                .arg(&id)
+                .status()
+                .or_else(|_| {
+                    std::process::Command::new("sudo")
+                        .arg(&cli_path)
+                        .arg("fix")
+                        .arg(&id)
+                        .status()
+                });
+            if let Some(app) = weak.upgrade() {
+                match status {
+                    Ok(s) if s.success() => {
+                        app.set_notice(format!("Fixed {id} successfully. Rescanning...").into());
+                        STATE.with(|st| {
+                            let mut state = st.borrow_mut();
+                            start_scan(&app, &mut state);
+                        });
+                    }
+                    _ => {
+                        app.set_notice(format!("Failed to apply fix for {id} (authentication cancelled or failed).").into());
+                    }
+                }
             }
         });
     }

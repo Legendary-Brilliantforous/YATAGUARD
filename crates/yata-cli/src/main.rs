@@ -1,4 +1,5 @@
-//! Yata Guard command-line scanner. All checks are read-only.
+//! Yata Guard command-line scanner. Scans are read-only; `fix` applies
+//! system changes only when explicitly requested.
 
 use clap::{Args, Parser, Subcommand};
 use std::fmt::Write as _;
@@ -14,7 +15,7 @@ use yata_core::{all_checks, run_scan, ScanContext};
 #[command(
     name = "yata-cli",
     version,
-    about = "Yata Guard - read-only Linux security checks and diagnostics"
+    about = "Yata Guard - Linux security checks, diagnostics and remediation"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,6 +30,8 @@ enum Command {
     List(ListArgs),
     /// Explain why a check exists and how to remediate it
     Explain { id: String },
+    /// Apply automated hardening / fix for a security finding (e.g. EXP-1001)
+    Fix { id: String },
 }
 
 #[derive(Args, Default)]
@@ -148,6 +151,21 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             write_stdout(&out);
             Ok(0)
+        }
+        Command::Fix { id } => {
+            if !util::is_root() {
+                return reexec_fix(&id);
+            }
+            match yata_core::remediate(&id) {
+                Ok(msg) => {
+                    println!("[SUCCESS] {msg}");
+                    Ok(0)
+                }
+                Err(err) => {
+                    eprintln!("[ERROR] {err}");
+                    Ok(2)
+                }
+            }
         }
         Command::Scan(args) => {
             if args.elevated && !util::is_root() {
@@ -501,4 +519,26 @@ fn wrap_text(text: &str, width: usize, indent: usize) -> String {
         line_len += word.len();
     }
     out
+}
+
+fn reexec_fix(id: &str) -> Result<i32, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let status = std::process::Command::new("pkexec")
+        .arg(&exe)
+        .arg("fix")
+        .arg(id)
+        .status()
+        .or_else(|_| {
+            std::process::Command::new("sudo")
+                .arg(&exe)
+                .arg("fix")
+                .arg(id)
+                .status()
+        })
+        .map_err(|e| format!("Failed to invoke pkexec/sudo for fix: {e}"))?;
+    if status.success() {
+        Ok(0)
+    } else {
+        Ok(1)
+    }
 }

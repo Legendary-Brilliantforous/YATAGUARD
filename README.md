@@ -1,13 +1,14 @@
 # Yata Guard
 
-**Read-only security checks and diagnostics for Linux desktops and small
+**Security checks, diagnostics and fixes for Linux desktops and small
 servers, with a score a person can actually read.**
 
 Yata Guard is for anyone running a Linux desktop or a small server, and for
 people who switch from Windows and expect security software to open one
 window, show a status, and explain what to look at. It audits the machine,
-scores it 0–100, and tells you how to fix each finding yourself. It never
-changes your system.
+scores it 0–100, explains every finding, and can apply the recommended fix
+when you ask. Scans are read-only; nothing changes without your explicit
+confirmation.
 
 The name comes from *Yata*, "God" in Kono (Sierra Leone). Yata Guard is a
 godlike protection system: the desktop app is `yata-guard`, the terminal
@@ -22,15 +23,18 @@ eye-style logo; status colors come from the theme tokens.
 
 ## What it does
 
-* **54 read-only checks** in ten categories: Malware, Exposure, System,
+* **54 security checks** in ten categories: Malware, Exposure, System,
   Access, Updates, Persistence, Network, Devices, Integrity, Diagnostics.
+  Scans are read-only; supported fixes are explicit and confirmed.
   See [`docs/CHECKS.md`](docs/CHECKS.md) for the full reference.
 * **A score and grade.** Severity-weighted (Critical 10, High 6, Medium 3,
   Low 1, Info 0); a pass earns the full weight, a warning earns 45%, a failure
   earns nothing, and informational/skipped checks are left out. A ≥ 90,
   B ≥ 80, C ≥ 70, D ≥ 60, otherwise F.
-* **Plain-language findings.** Every check explains why it matters and gives a
-  concrete fix. Nothing is applied automatically.
+* **Plain-language findings, with a Fix button.** Every check explains why it
+  matters and gives a concrete fix. Fixes that can be automated carry an
+  **Apply Automated Fix** button (GUI) or `yata-cli fix <ID>` (CLI); both ask
+  for confirmation and administrator rights before touching anything.
 * **Bounded work.** At most 4 worker threads, 10 s per check, 120 s per scan,
   capped file reads, subprocess timeouts and cooperative cancellation.
 * **Two front ends, one report.** A Slint desktop app for the overview and a
@@ -78,6 +82,7 @@ cargo run --release -p yata-gui
 yata-cli [scan] [OPTIONS]
 yata-cli list [--json]
 yata-cli explain <ID>
+yata-cli fix <ID>
 ```
 
 `scan` is the default when no command is given.
@@ -103,7 +108,8 @@ yata-cli scan --category access
 yata-cli scan --check SYS-101 --check ACC-201 -v
 yata-cli scan --json -o report.json
 yata-cli scan --elevated
-yata-cli explain PST-406
+yata-cli explain EXP-1001
+yata-cli fix EXP-1001  # applies the kernel hardening fix (requires confirmation)
 ```
 
 ### Desktop app
@@ -169,14 +175,21 @@ headers installed.
 
 ## Safety model
 
-* **Read-only.** Checks never write files, change sysctls, manage services or
-  edit configuration. The CLI writes only the report you explicitly ask for
-  with `--output`; the GUI writes only the report you export.
-* **No automatic escalation.** The CLI asks for `pkexec` only with
-  `--elevated`. The GUI never asks for a password; run it elevated yourself
-  if you want privileged checks. When elevated through `pkexec`/`sudo`, the
-  core also inspects the invoking user's home for per-user autostart and SSH
-  files (`PKEXEC_UID`/`SUDO_UID`).
+* **Scans are read-only.** Checks never write files, change sysctls, manage
+  services or edit configuration. The CLI writes only the report you
+  explicitly ask for with `--output`; the GUI writes only the report you
+  export.
+* **Fixes are explicit, never automatic.** Automated remediation runs only
+  when you ask — `yata-cli fix <ID>` in the terminal, or the **Apply
+  Automated Fix** button next to a finding in the desktop app. A fix that
+  needs administrator rights goes through `pkexec` (the desktop authentication
+  dialog asks for your password). Fixes are idempotent: they append missing
+  settings rather than overwriting files you already have.
+* **No automatic escalation for scans.** The CLI asks for `pkexec` only with
+  `--elevated`. The GUI never asks for a password for scans; run it elevated
+  yourself if you want privileged checks. When elevated through
+  `pkexec`/`sudo`, the core also inspects the invoking user's home for
+  per-user autostart and SSH files (`PKEXEC_UID`/`SUDO_UID`).
 * **Skips are visible, not silent.** A privileged check in a user session, or
   a check whose subject is absent (no SSH server, no Docker, no remote desktop
   service), produces a `skipped` outcome explained in the report rather than a

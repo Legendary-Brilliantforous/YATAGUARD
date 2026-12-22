@@ -137,7 +137,7 @@ export component AppWindow inherits Window {
     in-out property <string> tone: "none";
 
     in-out property <string> hero-title: "Your machine at a glance";
-    in-out property <string> hero-blurb: "Yata Guard inspects this Linux machine with read-only checks. Nothing is changed, and every finding comes with a recommended fix.";
+    in-out property <string> hero-blurb: "Yata Guard inspects this Linux machine with read-only checks. Findings come with a recommended fix; changes are applied only when you ask.";
     in-out property <string> mode-label: "Standard user";
     in-out property <bool> elevated: false;
 
@@ -190,6 +190,7 @@ export component AppWindow inherits Window {
     callback request-check(int);
     callback clear-check();
     callback show-check-by-id(string);
+    callback request-fix(string);
 
     // ---- Sidebar ------------------------------------------------------------
     Rectangle {
@@ -848,7 +849,7 @@ export component AppWindow inherits Window {
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "Choose a check from the list to see its evidence, why it matters and the recommended fix. Every check is read-only.";
+                            text: "Choose a check from the list to see its evidence, why it matters and the recommended fix. Scans are read-only; fixes run only when you ask.";
                             color: Theme.mute;
                             font-family: "Inter";
                             font-size: 12.5px;
@@ -965,7 +966,7 @@ export component AppWindow inherits Window {
                                     border-color: #4FE3B026;
                                     VerticalLayout {
                                         padding: 16px;
-                                        spacing: 8px;
+                                        spacing: 12px;
                                         SectionLabel {
                                             text: root.sel-fix-title;
                                             color: Theme.accent;
@@ -976,6 +977,12 @@ export component AppWindow inherits Window {
                                             font-family: "Inter";
                                             font-size: 12.5px;
                                             wrap: word-wrap;
+                                        }
+                                        if root.sel-id == "EXP-1001" && root.sel-status != "pass" && root.sel-status != "info" : PrimaryButton {
+                                            label: "Apply Automated Fix (EXP-1001)";
+                                            clicked => {
+                                                root.request-fix(root.sel-id);
+                                            }
                                         }
                                     }
                                 }
