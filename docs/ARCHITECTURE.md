@@ -55,6 +55,16 @@ all_checks() ──► engine::run_scan(checks, ctx, progress)
                           Summary::compute()
                                  │
                             ScanReport ──► CLI text / JSON / GUI models
+
+Explicit remediation is a separate path:
+
+```
+CLI fix <ID> / GUI Fix button ──► remediate::remediate(ID)
+                                          │
+                         pkexec / administrator confirmation
+                                          │
+                           narrowed fix ──► verification scan/result
+```
 ```
 
 `run_scan` spawns at most **four** worker threads (or fewer on small machines)
@@ -239,7 +249,8 @@ for scripts:
   and package verification (dpkg --verify / debsums / rpm -Va) and drive
   health (SMART) are likewise optional and degrade to informational checks.
 * No background daemon or real-time monitoring; scans are on demand.
-* No automatic remediation by design.
+* Remediation is opt-in and idempotent. No fix runs automatically; privileged
+  fixes require confirmation and administrator authentication.
 * Checks are Linux-specific. WSL is detected and reported, but some host-level
   checks cannot see the Windows side.
 * Package/update checks cover apt/dnf/pacman/zypper/apk heuristically; exotic

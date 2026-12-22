@@ -40,7 +40,10 @@ eye-style logo; status colors come from the theme tokens.
 * **Two front ends, one report.** A Slint desktop app for the overview and a
   clap-based CLI for scripts and servers. Both produce the same JSON schema.
 * **No network, no telemetry.** Checks only read local files, `/proc`,
-  `/sys` and local tools.
+  `/sys` and local tools. No finding triggers a remote request or a silent
+  system change.
+* **Explicit remediation.** Supported fixes are separate from scans and
+  require confirmation plus administrator authentication.
 
 ### New threat domains in this milestone
 
@@ -203,7 +206,7 @@ headers installed.
 
 ```
 crates/
-  yata-core/    scan engine, 54 checks, report schema, I/O helpers
+  yata-core/    scan engine, 54 checks, remediation registry, report schema, I/O helpers
   yata-cli/     terminal front end (clap)
   yata-gui/     desktop front end (Slint 1.19)
 docs/
@@ -223,6 +226,8 @@ scripts/
 * [docs/PRIOR-ART.md](docs/PRIOR-ART.md) — how Yata Guard relates to Lynis,
   rkhunter, ClamAV, UFW, fail2ban, AIDE, unattended-upgrades, OpenSCAP and
   the Windows Security experience, and what is still missing.
+* [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, check/remediation
+  rules, test requirements and pull-request expectations.
 
 ## Status and limits
 

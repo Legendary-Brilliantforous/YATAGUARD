@@ -155,7 +155,8 @@ Borrowed:
 * The mapping of a control to a severity and a rationale.
 * The idea of a stable check ID that can be referenced in documentation.
 
-Differences: no SCAP content, no remediation scripts, no compliance profiles.
+Differences: Yata Guard has no SCAP content or compliance profiles. It offers
+narrow, confirmed fixes for supported findings, rather than blanket remediation scripts.
 Yata Guard is a first-pass health check, not an auditor.
 
 ### Windows Security (the UX benchmark)
@@ -178,7 +179,7 @@ confirmation; unsupported findings keep a recommended command and explanation.
 | | Lynis | rkhunter | ClamAV | UFW/fail2ban | OpenSCAP | Yata Guard |
 | --- | --- | --- | --- | --- | --- | --- |
 | Primary job | Audit | Rootkit signs | Antivirus | Firewall / bans | Compliance | Audit + guidance |
-| Read-only | Yes | Yes | Yes (scan) | No (manages rules) | Can remediate | **Yes, always** |
+| Read-only | Yes | Yes | Yes (scan) | No (manages rules) | Can remediate | **Scan: yes; fixes: explicit** |
 | Single score | Hardening index | No | No | No | Per profile | **0-100 + grade** |
 | Guided fixes | Suggestions | Warnings | Quarantine | Commands | Scripts | **Plain-language fix per check** |
 | Desktop GUI | No | No | GUI front ends | Some | Some | **Built-in Slint UI** |
@@ -203,9 +204,10 @@ confirmation; unsupported findings keep a recommended command and explanation.
   rpm -Va, smartctl) that degrade to informational when the tool is missing.
   These findings are indicators, not proof: nothing here can confirm a
   machine is clean.
-* **Safety as a feature.** No remediation, no root by default, no telemetry, no
-  network calls except the local package manager and time tools. Every
-  privileged check is explicit and skippable.
+* **Safety as a feature.** Scans are read-only and do not use root by default;
+  remediation is separate, explicit and administrator-authenticated. There is
+  no telemetry or remote collection. Every privileged check is explicit and
+  skippable.
 * **Bounded work.** Four workers, ten seconds per check, 120 seconds overall,
   capped reads and killed subprocesses. A scan is safe to run while working.
 
