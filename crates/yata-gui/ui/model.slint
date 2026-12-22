@@ -41,3 +41,33 @@ export struct PriorityItem {
     severity: string,
     remediation: string,
 }
+
+export struct ProcessItem {
+    pid: string,
+    name: string,
+    user: string,
+    cpu: string,
+    memory: string,
+    status: string,
+}
+
+export struct StartupItem {
+    name: string,
+    source: string,
+    state: string,
+    impact: string,
+}
+
+export struct UpdateItem {
+    name: string,
+    current: string,
+    available: string,
+    status: string,
+}
+
+export struct ResourceItem {
+    label: string,
+    value: string,
+    detail: string,
+    tone: string,
+}

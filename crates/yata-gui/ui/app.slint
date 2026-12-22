@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
-import { CheckItem, DetailItem, CategoryItem, PriorityItem } from "model.slint";
+import { CheckItem, DetailItem, CategoryItem, PriorityItem, ProcessItem, StartupItem, UpdateItem, ResourceItem } from "model.slint";
 import {
     LogoMark, StatusPill, Chip, PrimaryButton, GhostButton, CloseButton, Chevron,
     ScoreRing, StatChip, NavItem, CheckRow, PriorityCard, DetailLine, SectionLabel,
@@ -165,6 +165,12 @@ export component AppWindow inherits Window {
     in-out property <[CategoryItem]> categories: [];
     in-out property <[CheckItem]> visible-checks: [];
     in-out property <[PriorityItem]> priorities: [];
+    in-out property <[ProcessItem]> processes: [];
+    in-out property <[StartupItem]> startup-items: [];
+    in-out property <[UpdateItem]> update-items: [];
+    in-out property <[ResourceItem]> resource-items: [];
+    in-out property <string> live-summary: "CPU 0% · Memory 0% · 0 processes";
+    in-out property <string> system-update-summary: "Checking package updates…";
 
     in-out property <string> sel-id: "";
     in-out property <string> sel-title: "";
@@ -191,6 +197,7 @@ export component AppWindow inherits Window {
     callback clear-check();
     callback show-check-by-id(string);
     callback request-fix(string);
+    callback request-refresh-live();
 
     // ---- Sidebar ------------------------------------------------------------
     Rectangle {
@@ -274,6 +281,12 @@ export component AppWindow inherits Window {
                     active: root.view == "checks" && root.active-category == "";
                     picked => { root.navigate("all"); }
                 }
+
+                Rectangle { height: 8px; background: transparent; }
+                NavItem { label: "Task Manager"; trailing: "LIVE"; tone: "pass"; active: root.view == "tasks"; picked => { root.navigate("tasks"); } }
+                NavItem { label: "Startup Apps"; trailing: ""; tone: "none"; active: root.view == "startup"; picked => { root.navigate("startup"); } }
+                NavItem { label: "Updates"; trailing: ""; tone: "none"; active: root.view == "updates"; picked => { root.navigate("updates"); } }
+                NavItem { label: "System Settings"; trailing: ""; tone: "none"; active: root.view == "settings"; picked => { root.navigate("settings"); } }
 
                 Rectangle { height: 12px; background: transparent; }
 
@@ -736,7 +749,99 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.view != "overview" : ScrollView {
+                    if root.view == "tasks" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 10px; alignment: space-between;
+                                Text { text: root.live-summary; color: Theme.text; font-size: 14px; font-weight: 700; horizontal-stretch: 1; }
+                                PrimaryButton { label: "Refresh"; clicked => { root.request-refresh-live(); } }
+                            }
+                            for item in root.resource-items : Rectangle {
+                                height: 68px; border-radius: 12px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                HorizontalLayout { padding: 14px; spacing: 12px;
+                                    Text { text: item.label; color: Theme.dim; width: 110px; font-size: 12px; vertical-alignment: center; }
+                                    Text { text: item.value; color: Theme.status-color(item.tone); width: 90px; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                                    Text { text: item.detail; color: Theme.mute; font-size: 11.5px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.line-soft; }
+                            Text { text: "Processes"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            for proc in root.processes : Rectangle {
+                                height: 48px; border-radius: 8px; background: ta.has-hover ? Theme.panel-hi : Theme.card;
+                                ta := TouchArea {}
+                                HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 10px;
+                                    Text { text: proc.pid; color: Theme.accent; width: 58px; font-family: "DejaVu Sans Mono"; font-size: 11px; vertical-alignment: center; }
+                                    Text { text: proc.name; color: Theme.text; width: 170px; font-size: 12.5px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                                    Text { text: proc.user; color: Theme.dim; width: 90px; font-size: 11.5px; overflow: elide; vertical-alignment: center; }
+                                    Text { text: proc.cpu; color: Theme.amber; width: 70px; font-family: "DejaVu Sans Mono"; font-size: 11px; vertical-alignment: center; }
+                                    Text { text: proc.memory; color: Theme.blue; width: 90px; font-family: "DejaVu Sans Mono"; font-size: 11px; vertical-alignment: center; }
+                                    Text { text: proc.status; color: Theme.mute; horizontal-stretch: 1; font-size: 11px; overflow: elide; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.view == "startup" : ScrollView {
+                        width: 100%; height: 100%;
+                        VerticalLayout { padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px; spacing: 10px;
+                            Text { text: "Startup programs and services"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            if root.startup-items.length == 0 : Text { text: "No startup entries found."; color: Theme.mute; font-size: 12.5px; }
+                            for item in root.startup-items : Rectangle {
+                                height: 62px; border-radius: 10px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                HorizontalLayout { padding: 12px; spacing: 12px;
+                                    VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 3px;
+                                        Text { text: item.name; color: Theme.text; font-size: 12.5px; font-weight: 600; overflow: elide; }
+                                        Text { text: item.source; color: Theme.mute; font-size: 10.5px; overflow: elide; }
+                                    }
+                                    Chip { label: item.state; fg: item.state == "enabled" ? Theme.green : Theme.mute; bordered: false; }
+                                    Chip { label: item.impact + " impact"; fg: item.impact == "high" ? Theme.red : (item.impact == "medium" ? Theme.amber : Theme.dim); bordered: false; }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.view == "updates" : ScrollView {
+                        width: 100%; height: 100%;
+                        VerticalLayout { padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px; spacing: 12px;
+                            Rectangle { height: 82px; border-radius: 12px; background: #4FE3B00D; border-width: 1px; border-color: #4FE3B033;
+                                VerticalLayout { padding: 16px; alignment: center; spacing: 4px;
+                                    Text { text: root.system-update-summary; color: Theme.accent-bright; font-size: 16px; font-weight: 700; }
+                                    Text { text: "Updates are never installed automatically."; color: Theme.dim; font-size: 11.5px; }
+                                }
+                            }
+                            if root.update-items.length == 0 : Text { text: "No package updates reported yet."; color: Theme.mute; font-size: 12.5px; }
+                            for item in root.update-items : Rectangle {
+                                height: 64px; border-radius: 10px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                HorizontalLayout { padding: 12px; spacing: 10px;
+                                    Text { text: item.name; color: Theme.text; font-size: 12.5px; font-weight: 600; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                                    Text { text: item.current; color: Theme.mute; width: 130px; font-size: 10.5px; overflow: elide; vertical-alignment: center; }
+                                    Text { text: item.available; color: Theme.accent; width: 130px; font-size: 10.5px; overflow: elide; vertical-alignment: center; }
+                                    Chip { label: item.status; fg: item.status == "security" ? Theme.red : Theme.amber; bordered: false; }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.view == "settings" : ScrollView {
+                        width: 100%; height: 100%;
+                        VerticalLayout { padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px; spacing: 12px;
+                            Text { text: "System configuration review"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            for item in root.resource-items : Rectangle {
+                                height: 64px; border-radius: 10px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                HorizontalLayout { padding: 12px; spacing: 12px;
+                                    Text { text: item.label; color: Theme.text; width: 180px; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: item.value; color: Theme.status-color(item.tone); width: 110px; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                    Text { text: item.detail; color: Theme.mute; horizontal-stretch: 1; font-size: 11.5px; overflow: elide; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.view == "checks" : ScrollView {
                         width: 100%;
                         height: 100%;
                         VerticalLayout {
@@ -807,9 +912,10 @@ export component AppWindow inherits Window {
 
                 // Right: detail panel
                 Rectangle {
-                    width: Theme.detail-w;
+                    width: root.view == "checks" ? Theme.detail-w : 0px;
                     height: 100%;
                     background: Theme.sidebar;
+                    clip: true;
 
                     Rectangle {
                         x: 0;

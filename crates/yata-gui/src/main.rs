@@ -8,6 +8,8 @@
 slint::include_modules!();
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -27,12 +29,20 @@ struct State {
     /// Index into `metas` (same order as `report.checks`).
     selected: Option<usize>,
     overview: bool,
+    view: String,
     /// `None` while in the check list means "all categories".
     category: Option<Category>,
     cancel: Option<Arc<AtomicBool>>,
     seq: u64,
     root: bool,
     host: HostInfo,
+    processes: Vec<ProcessItem>,
+    startup_items: Vec<StartupItem>,
+    update_items: Vec<UpdateItem>,
+    resource_items: Vec<ResourceItem>,
+    live_summary: String,
+    system_update_summary: String,
+    prev_cpu_ticks: HashMap<i32, u64>,
 }
 
 impl State {
@@ -44,11 +54,19 @@ impl State {
             report: None,
             selected: None,
             overview: true,
+            view: "overview".to_string(),
             category: None,
             cancel: None,
             seq: 0,
             root: yata_core::util::is_root(),
             host: HostInfo::detect(),
+            processes: Vec::new(),
+            startup_items: Vec::new(),
+            update_items: Vec::new(),
+            resource_items: Vec::new(),
+            live_summary: "Refreshing live resources…".to_string(),
+            system_update_summary: "Checking package updates…".to_string(),
+            prev_cpu_ticks: HashMap::new(),
         }
     }
 
@@ -120,6 +138,245 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     } else {
         format!("{count} {many}")
     }
+}
+
+fn meminfo() -> (u64, u64, u64) {
+    let mut total = 0u64;
+    let mut avail = 0u64;
+    let mut swap_total = 0u64;
+    let mut swap_free = 0u64;
+    if let Ok(text) = fs::read_to_string("/proc/meminfo") {
+        for line in text.lines() {
+            let mut p = line.split_whitespace();
+            let key = p.next().unwrap_or("");
+            let value = p.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            match key {
+                "MemTotal:" => total = value,
+                "MemAvailable:" => avail = value,
+                "SwapTotal:" => swap_total = value,
+                "SwapFree:" => swap_free = value,
+                _ => {}
+            }
+        }
+    }
+    (total, avail, swap_total.saturating_sub(swap_free))
+}
+
+fn read_processes(prev: &HashMap<i32, u64>) -> (Vec<ProcessItem>, HashMap<i32, u64>, u64) {
+    let mut next = HashMap::new();
+    let mut processes = Vec::new();
+    let (_, _, _) = meminfo();
+    let page_kib = 4u64;
+    let entries = fs::read_dir("/proc").ok();
+    if let Some(entries) = entries {
+        for entry in entries.flatten().take(260) {
+            let name = entry.file_name();
+            let pid_text = name.to_string_lossy();
+            let Ok(pid) = pid_text.parse::<i32>() else {
+                continue;
+            };
+            let dir = format!("/proc/{pid}");
+            let stat = match fs::read_to_string(format!("{dir}/stat")) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let right = stat.rsplit_once(") ").map(|(_, r)| r).unwrap_or("");
+            let fields: Vec<&str> = right.split_whitespace().collect();
+            let ticks = fields
+                .get(11)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+                .saturating_add(
+                    fields
+                        .get(12)
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0),
+                );
+            next.insert(pid, ticks);
+            let comm = stat
+                .split_once(" (")
+                .and_then(|(_, r)| r.rsplit_once(") ").map(|(n, _)| n))
+                .unwrap_or("process");
+            let status = fs::read_to_string(format!("{dir}/status")).unwrap_or_default();
+            let uid = status
+                .lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("-")
+                .to_string();
+            let user = if uid == "0" {
+                "root".to_string()
+            } else {
+                uid.clone()
+            };
+            let state = status
+                .lines()
+                .find(|l| l.starts_with("State:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("?")
+                .to_string();
+            let rss_kib = fs::read_to_string(format!("{dir}/statm"))
+                .ok()
+                .and_then(|s| {
+                    s.split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse::<u64>().ok())
+                })
+                .unwrap_or(0)
+                .saturating_mul(page_kib);
+            let cpu = prev
+                .get(&pid)
+                .map(|old| ticks.saturating_sub(*old))
+                .unwrap_or(0);
+            processes.push(ProcessItem {
+                pid: pid.to_string().into(),
+                name: comm.chars().take(40).collect::<String>().into(),
+                user: user.into(),
+                cpu: format!("{cpu} ticks").into(),
+                memory: format!("{} MiB", rss_kib / 1024).into(),
+                status: state.into(),
+            });
+        }
+    }
+    processes.sort_by(|a, b| b.memory.cmp(&a.memory));
+    processes.truncate(120);
+    let count = processes.len() as u64;
+    (processes, next, count)
+}
+
+fn scan_startup_items() -> Vec<StartupItem> {
+    let mut items = Vec::new();
+    let mut dirs = vec![PathBuf::from("/etc/xdg/autostart")];
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(PathBuf::from(home).join(".config/autostart"));
+    }
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten().take(80) {
+            let path = entry.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("desktop") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let name = text
+                .lines()
+                .find(|l| l.starts_with("Name="))
+                .and_then(|l| l.split_once('=').map(|(_, v)| v.to_string()))
+                .unwrap_or_else(|| {
+                    path.file_name()
+                        .and_then(|v| v.to_str())
+                        .unwrap_or("Startup app")
+                        .to_string()
+                });
+            let hidden = text.lines().any(|l| {
+                l.eq_ignore_ascii_case("Hidden=true")
+                    || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+            });
+            items.push(StartupItem {
+                name: name.clone().into(),
+                source: path.display().to_string().into(),
+                state: if hidden { "disabled" } else { "enabled" }.into(),
+                impact: if name.to_lowercase().contains("telemetry")
+                    || name.to_lowercase().contains("update")
+                {
+                    "low"
+                } else {
+                    "medium"
+                }
+                .into(),
+            });
+        }
+    }
+    items.sort_by(|a, b| a.name.cmp(&b.name));
+    items
+}
+
+fn scan_updates() -> (Vec<UpdateItem>, String) {
+    let mut items = Vec::new();
+    if let Ok(out) = std::process::Command::new("apt-get")
+        .args(["--just-print", "upgrade"])
+        .env("LC_ALL", "C")
+        .output()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines().filter(|l| l.starts_with("Inst ")).take(80) {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 4 {
+                let name = parts[1];
+                let current = parts
+                    .get(2)
+                    .unwrap_or(&"unknown")
+                    .trim_matches(|c| c == '[' || c == ']');
+                let available = parts
+                    .get(3)
+                    .unwrap_or(&"unknown")
+                    .trim_matches(|c| c == '[' || c == ']');
+                items.push(UpdateItem {
+                    name: name.into(),
+                    current: current.into(),
+                    available: available.into(),
+                    status: if name.contains("security") || name.contains("linux") {
+                        "security"
+                    } else {
+                        "update"
+                    }
+                    .into(),
+                });
+            }
+        }
+    }
+    let count = items.len();
+    let summary = if count == 0 {
+        "No pending package updates detected".to_string()
+    } else {
+        format!("{count} package update(s) available")
+    };
+    (items, summary)
+}
+
+fn scan_settings() -> Vec<ResourceItem> {
+    let keys = [
+        (
+            "Unprivileged user namespaces",
+            "kernel.unprivileged_userns_clone",
+            "0",
+        ),
+        (
+            "AppArmor namespace restriction",
+            "kernel.apparmor_restrict_unprivileged_userns",
+            "1",
+        ),
+        (
+            "Unprivileged userfaultfd",
+            "vm.unprivileged_userfaultfd",
+            "0",
+        ),
+        ("io_uring restriction", "kernel.io_uring_disabled", "1"),
+    ];
+    keys.iter()
+        .map(|(label, key, wanted)| {
+            let value = yata_core::util::sysctl(key).unwrap_or_else(|| "not exposed".to_string());
+            let tone = if value == *wanted { "pass" } else { "warning" };
+            let detail = if value == *wanted {
+                "Already aligned with Yata Guard hardening"
+            } else {
+                "Recommended value: "
+            };
+            let detail = if detail.ends_with(':') {
+                format!("{detail} {wanted}")
+            } else {
+                detail.to_string()
+            };
+            ResourceItem {
+                label: (*label).into(),
+                value: value.into(),
+                detail: detail.into(),
+                tone: tone.into(),
+            }
+        })
+        .collect()
 }
 
 /// SVG arc for the score ring (viewbox 180x180, centered at 90,90, r = 76).
@@ -305,7 +562,35 @@ fn visible_items(state: &State) -> Vec<CheckItem> {
 
 fn refresh_page(ui: &AppWindow, state: &State) {
     let scanning = state.scanning();
-    let (title, subtitle, view, active_category) = if state.overview {
+    let (title, subtitle, view, active_category) = if state.view == "tasks" {
+        (
+            "Task Manager".to_string(),
+            "Lightweight live view of CPU, memory and processes".to_string(),
+            "tasks",
+            "",
+        )
+    } else if state.view == "startup" {
+        (
+            "Startup Apps".to_string(),
+            "Review apps and services that run during login or boot".to_string(),
+            "startup",
+            "",
+        )
+    } else if state.view == "updates" {
+        (
+            "System Updates".to_string(),
+            "Pending packages and update health".to_string(),
+            "updates",
+            "",
+        )
+    } else if state.view == "settings" {
+        (
+            "System Settings".to_string(),
+            "Misconfiguration and kernel hardening review".to_string(),
+            "settings",
+            "",
+        )
+    } else if state.overview {
         let subtitle = if scanning {
             "Scanning this machine with read-only checks…".to_string()
         } else if let Some(report) = &state.report {
@@ -533,10 +818,74 @@ fn refresh_selection(ui: &AppWindow, state: &State) {
     ui.set_sel_tags(meta.tags.join(" · ").into());
 }
 
+fn refresh_live(ui: &AppWindow, state: &mut State) {
+    let (mut processes, next, count) = read_processes(&state.prev_cpu_ticks);
+    state.prev_cpu_ticks = next;
+    let (total, avail, swap_used) = meminfo();
+    let used = total.saturating_sub(avail);
+    let mem_pct = total.checked_div(100).map_or(0, |_| {
+        used.saturating_mul(100).checked_div(total).unwrap_or(0)
+    });
+    let load = fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|text| text.split_whitespace().next().map(str::to_string))
+        .unwrap_or_else(|| "0.00".to_string());
+    processes.sort_by(|a, b| b.memory.cmp(&a.memory));
+    state.processes = processes;
+    state.live_summary = format!(
+        "Load {load} · Memory {mem_pct}% · {count} processes · Swap {} MiB",
+        swap_used / 1024
+    );
+    ui.set_processes(ModelRc::new(VecModel::from(state.processes.clone())));
+    ui.set_live_summary(state.live_summary.clone().into());
+    let cpu_detail = format!("1-minute load: {load}");
+    let mem_detail = format!("{} MiB used of {} MiB", used / 1024, total / 1024);
+    let swap_detail = format!("{} MiB currently used", swap_used / 1024);
+    state.resource_items = vec![
+        ResourceItem {
+            label: "Load average".into(),
+            value: load.clone().into(),
+            detail: cpu_detail.into(),
+            tone: if load.parse::<f64>().unwrap_or(0.0) > 2.0 {
+                "warning"
+            } else {
+                "pass"
+            }
+            .into(),
+        },
+        ResourceItem {
+            label: "Memory".into(),
+            value: format!("{mem_pct}%").into(),
+            detail: mem_detail.into(),
+            tone: if mem_pct >= 90 {
+                "fail"
+            } else if mem_pct >= 75 {
+                "warning"
+            } else {
+                "pass"
+            }
+            .into(),
+        },
+        ResourceItem {
+            label: "Swap".into(),
+            value: format!("{} MiB", swap_used / 1024).into(),
+            detail: swap_detail.into(),
+            tone: if swap_used > 0 { "warning" } else { "pass" }.into(),
+        },
+    ];
+    ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
+}
+
 fn refresh_all(ui: &AppWindow, state: &State) {
     ui.set_scanning(state.scanning());
     refresh_page(ui, state);
     refresh_summary(ui, state);
+    ui.set_processes(ModelRc::new(VecModel::from(state.processes.clone())));
+    ui.set_startup_items(ModelRc::new(VecModel::from(state.startup_items.clone())));
+    ui.set_update_items(ModelRc::new(VecModel::from(state.update_items.clone())));
+    ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
+    ui.set_live_summary(state.live_summary.clone().into());
+    ui.set_system_update_summary(state.system_update_summary.clone().into());
 
     ui.set_categories(ModelRc::new(VecModel::from(category_items(
         state.report.as_ref(),
@@ -855,14 +1204,43 @@ fn main() -> Result<(), slint::PlatformError> {
                 match key.as_str() {
                     "overview" => {
                         state.overview = true;
+                        state.view = "overview".to_string();
                         state.category = None;
                     }
                     "all" => {
                         state.overview = false;
+                        state.view = "checks".to_string();
                         state.category = None;
+                    }
+                    "tasks" => {
+                        state.overview = false;
+                        state.view = "tasks".to_string();
+                        state.category = None;
+                    }
+                    "startup" => {
+                        state.overview = false;
+                        state.view = "startup".to_string();
+                        state.category = None;
+                        state.startup_items = scan_startup_items();
+                        state.resource_items = scan_settings();
+                    }
+                    "updates" => {
+                        state.overview = false;
+                        state.view = "updates".to_string();
+                        state.category = None;
+                        let (items, summary) = scan_updates();
+                        state.update_items = items;
+                        state.system_update_summary = summary;
+                    }
+                    "settings" => {
+                        state.overview = false;
+                        state.view = "settings".to_string();
+                        state.category = None;
+                        state.resource_items = scan_settings();
                     }
                     other => {
                         state.overview = false;
+                        state.view = "checks".to_string();
                         state.category = parse_category_key(other);
                     }
                 }
@@ -872,7 +1250,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 state.selected = top_visible_index(&state);
             });
             if let Some(app) = weak.upgrade() {
-                STATE.with(|s| refresh_all(&app, &s.borrow()));
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    if state.view == "tasks" {
+                        refresh_live(&app, &mut state);
+                    }
+                    refresh_all(&app, &state);
+                });
             }
         });
     }
@@ -918,6 +1302,18 @@ fn main() -> Result<(), slint::PlatformError> {
             });
             if let Some(app) = weak.upgrade() {
                 STATE.with(|s| refresh_all(&app, &s.borrow()));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_request_refresh_live(move || {
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_live(&app, &mut state);
+                    refresh_all(&app, &state);
+                });
             }
         });
     }
@@ -972,12 +1368,67 @@ fn main() -> Result<(), slint::PlatformError> {
             match view.as_str() {
                 "all" => {
                     state.overview = false;
+                    state.view = "checks".to_string();
                     state.category = None;
                 }
-                "overview" => state.overview = true,
+                "overview" => {
+                    state.overview = true;
+                    state.view = "overview".to_string();
+                    state.category = None;
+                }
+                "tasks" => {
+                    state.overview = false;
+                    state.view = "tasks".to_string();
+                    state.category = None;
+                    let (processes, next, count) = read_processes(&state.prev_cpu_ticks);
+                    state.prev_cpu_ticks = next;
+                    state.processes = processes;
+                    state.live_summary = format!("{count} processes · manual refresh");
+                    let (total, avail, swap) = meminfo();
+                    let used = total.saturating_sub(avail);
+                    let pct = total.checked_div(100).map_or(0, |_| {
+                        used.saturating_mul(100).checked_div(total).unwrap_or(0)
+                    });
+                    state.resource_items = vec![
+                        ResourceItem {
+                            label: "Memory".into(),
+                            value: format!("{pct}%").into(),
+                            detail: format!("{} MiB used of {} MiB", used / 1024, total / 1024)
+                                .into(),
+                            tone: "pass".into(),
+                        },
+                        ResourceItem {
+                            label: "Swap".into(),
+                            value: format!("{} MiB", swap / 1024).into(),
+                            detail: "currently used".into(),
+                            tone: if swap == 0 { "pass" } else { "warning" }.into(),
+                        },
+                    ];
+                }
+                "startup" => {
+                    state.overview = false;
+                    state.view = "startup".to_string();
+                    state.category = None;
+                    state.startup_items = scan_startup_items();
+                }
+                "updates" => {
+                    state.overview = false;
+                    state.view = "updates".to_string();
+                    state.category = None;
+                    let (items, summary) = scan_updates();
+                    state.update_items = items;
+                    state.system_update_summary = summary;
+                }
+                "settings" => {
+                    state.overview = false;
+                    state.view = "settings".to_string();
+                    state.category = None;
+                    state.resource_items = scan_settings();
+                }
                 other => {
                     if let Some(category) = parse_category_key(other) {
                         state.overview = false;
+                        state.view = "checks".to_string();
                         state.category = Some(category);
                     }
                 }
