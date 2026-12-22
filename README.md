@@ -86,7 +86,7 @@ yata-cli explain <ID>
 | --- | --- |
 | `--json` | Print the complete `ScanReport` as JSON |
 | `--elevated` | Re-run through `pkexec` as administrator to include privileged checks |
-| `--category <CAT>` | Only run one category: `system`, `access`, `updates`, `persistence`, `network`, `integrity`, `diagnostics` |
+| `--category <CAT>` | Only run one category: `malware`, `exposure`, `system`, `access`, `updates`, `persistence`, `network`, `devices`, `integrity`, `diagnostics` |
 | `--check <ID>` | Only run specific check IDs (repeatable) |
 | `-v`, `--verbose` | Show evidence rows for every check, not just problem checks |
 | `--no-color` | Disable ANSI colors (also honors `NO_COLOR` and non-TTY stdout) |
@@ -94,7 +94,7 @@ yata-cli explain <ID>
 | `--timeout <SECONDS>` | Overall scan budget (default 120) |
 
 Exit codes: `0` clean (no warnings or failures), `1` review or error (warnings,
-skipped privileged checks, errors), `2` risk (at least one failure).
+skipped checks, or errors), `2` risk (at least one failure).
 
 Examples:
 
@@ -135,8 +135,8 @@ pkexec ./target/release/yata-guard
 sudo -E ./target/release/yata-guard
 ```
 
-For screenshots and demos, `YATA_GUARD_VIEW=all`, `overview`, or a category
-key (for example `access`) selects the starting view.
+For screenshots and demos, set `YATA_GUARD_VIEW` to `all`, `overview`, or a
+category key (for example `access`) to select the starting view.
 
 ## Building
 
@@ -213,8 +213,8 @@ scripts/
 
 ## Status and limits
 
-This is the first milestone: basic read-only checks and diagnostics. Known
-gaps, also listed in `docs/PRIOR-ART.md`:
+Yata Guard is under active development. Known gaps, also listed in
+`docs/PRIOR-ART.md`:
 
 * no file-integrity hash baseline yet (AIDE/Tripwire-style),
 * no signature-backed malware or rootkit database (the checks report scanner
@@ -226,4 +226,4 @@ gaps, also listed in `docs/PRIOR-ART.md`:
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
