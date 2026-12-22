@@ -1,0 +1,43 @@
+// Structs shared between Rust and the Slint views.
+
+export struct CheckItem {
+    key: int,
+    id: string,
+    title: string,
+    summary: string,
+    category: string,
+    category-label: string,
+    status: string,
+    severity: string,
+    severity-rank: int,
+    duration: int,
+    detail-count: int,
+}
+
+export struct DetailItem {
+    label: string,
+    value: string,
+    status: string,
+    note: string,
+}
+
+export struct CategoryItem {
+    key: string,
+    label: string,
+    blurb: string,
+    score-text: string,
+    pct: int,
+    grade: string,
+    tone: string,
+    summary: string,
+}
+
+export struct PriorityItem {
+    key: int,
+    id: string,
+    title: string,
+    summary: string,
+    status: string,
+    severity: string,
+    remediation: string,
+}

@@ -1,0 +1,16 @@
+[package]
+name = "yata-cli"
+description = "Command-line scanner and report generator for Yata Guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yata-cli"
+path = "src/main.rs"
+
+[dependencies]
+yata-core = { path = "../yata-core" }
+clap.workspace = true
+serde_json.workspace = true

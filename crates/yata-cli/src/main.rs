@@ -1,0 +1,504 @@
+//! Yata Guard command-line scanner. All checks are read-only.
+
+use clap::{Args, Parser, Subcommand};
+use std::fmt::Write as _;
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+use yata_core::checks::Check;
+use yata_core::model::{Category, Grade, ScanReport, Status};
+use yata_core::util;
+use yata_core::{all_checks, run_scan, ScanContext};
+
+#[derive(Parser)]
+#[command(
+    name = "yata-cli",
+    version,
+    about = "Yata Guard - read-only Linux security checks and diagnostics"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the security scan (default when no command is given)
+    Scan(ScanArgs),
+    /// List every check with its identifier and severity
+    List(ListArgs),
+    /// Explain why a check exists and how to remediate it
+    Explain { id: String },
+}
+
+#[derive(Args, Default)]
+struct ScanArgs {
+    /// Print the complete report as JSON
+    #[arg(long)]
+    json: bool,
+    /// Ask for administrator approval and include privileged checks
+    #[arg(long)]
+    elevated: bool,
+    /// Limit to one category (system, access, updates, persistence, network, devices, integrity, diagnostics, malware, exposure)
+    #[arg(long)]
+    category: Option<String>,
+    /// Limit to specific check IDs (repeatable)
+    #[arg(long = "check", value_name = "ID")]
+    checks: Vec<String>,
+    /// Show evidence details for every check
+    #[arg(short, long)]
+    verbose: bool,
+    /// Disable colored output
+    #[arg(long)]
+    no_color: bool,
+    /// Also write the JSON report to this file
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Overall scan budget in seconds
+    #[arg(long, default_value_t = 120)]
+    timeout: u64,
+}
+
+#[derive(Args)]
+struct ListArgs {
+    #[arg(long)]
+    json: bool,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let code = match run(cli) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("yata-cli: {message}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(cli: Cli) -> Result<i32, String> {
+    match cli.command.unwrap_or(Command::Scan(ScanArgs::default())) {
+        Command::List(args) => {
+            let checks = all_checks();
+            let mut out = String::new();
+            if args.json {
+                let metas: Vec<_> = checks.iter().map(|c| c.meta()).collect();
+                let text = serde_json::to_string_pretty(&metas).map_err(|e| e.to_string())?;
+                let _ = writeln!(out, "{text}");
+            } else {
+                let _ = writeln!(out, "ID        CATEGORY    SEVERITY PRIVILEGE   TITLE");
+                for check in &checks {
+                    let m = check.meta();
+                    let _ = writeln!(
+                        out,
+                        "{:<9} {:<11} {:<8} {:<11} {}",
+                        m.id,
+                        m.category.label(),
+                        m.severity.label(),
+                        if m.privilege == yata_core::Privilege::Root {
+                            "admin"
+                        } else {
+                            "user"
+                        },
+                        m.title
+                    );
+                }
+                let _ = writeln!(
+                    out,
+                    "\n{} checks in total. Run `yata-cli scan` to evaluate them.",
+                    checks.len()
+                );
+            }
+            write_stdout(&out);
+            Ok(0)
+        }
+        Command::Explain { id } => {
+            let checks = all_checks();
+            let Some(check) = checks
+                .iter()
+                .find(|c| c.meta().id.eq_ignore_ascii_case(&id))
+            else {
+                return Err(format!("unknown check id `{id}`; try `yata-cli list`"));
+            };
+            let m = check.meta();
+            let mut out = String::new();
+            let _ = writeln!(out, "{}  {}", m.id, m.title);
+            let _ = writeln!(
+                out,
+                "Category: {}   Severity: {}   Privilege: {}",
+                m.category.label(),
+                m.severity.label(),
+                if m.privilege == yata_core::Privilege::Root {
+                    "administrator"
+                } else {
+                    "normal user"
+                }
+            );
+            let _ = writeln!(out, "\nWhy it matters\n  {}", m.why);
+            let _ = writeln!(out, "\nHow to fix it\n  {}", m.remediation);
+            if !m.references.is_empty() {
+                let _ = writeln!(out, "\nReferences");
+                for r in m.references {
+                    let _ = writeln!(out, "  {r}");
+                }
+            }
+            if !m.tags.is_empty() {
+                let _ = writeln!(out, "\nTags: {}", m.tags.join(", "));
+            }
+            write_stdout(&out);
+            Ok(0)
+        }
+        Command::Scan(args) => {
+            if args.elevated && !util::is_root() {
+                return reexec_elevated(&args);
+            }
+            run_scan_cli(args)
+        }
+    }
+}
+
+fn reexec_elevated(args: &ScanArgs) -> Result<i32, String> {
+    if !util::have("pkexec") {
+        return Err("--elevated needs polkit's pkexec, which is not installed. Try: sudo yata-cli scan --elevated".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new("pkexec");
+    cmd.arg(exe).arg("scan").arg("--elevated");
+    if args.json {
+        cmd.arg("--json");
+    }
+    if args.verbose {
+        cmd.arg("--verbose");
+    }
+    if args.no_color {
+        cmd.arg("--no-color");
+    }
+    if let Some(category) = &args.category {
+        cmd.arg("--category").arg(category);
+    }
+    for id in &args.checks {
+        cmd.arg("--check").arg(id);
+    }
+    if let Some(output) = &args.output {
+        cmd.arg("--output").arg(output);
+    }
+    cmd.arg("--timeout").arg(args.timeout.to_string());
+    let status = cmd
+        .status()
+        .map_err(|e| format!("could not start pkexec: {e}"))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn run_scan_cli(args: ScanArgs) -> Result<i32, String> {
+    let category_filter = match &args.category {
+        Some(raw) => Some(parse_category(raw)?),
+        None => None,
+    };
+
+    let selected: Vec<Box<dyn Check>> = all_checks()
+        .into_iter()
+        .filter(|check| {
+            let m = check.meta();
+            if category_filter.is_some_and(|c| m.category != c) {
+                return false;
+            }
+            if !args.checks.is_empty()
+                && !args.checks.iter().any(|id| id.eq_ignore_ascii_case(m.id))
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    if selected.is_empty() {
+        return Err("no checks matched the requested filters".into());
+    }
+
+    let mut ctx = ScanContext::new(
+        Duration::from_secs(5),
+        Duration::from_secs(args.timeout.max(5)),
+    );
+    ctx.verbose = args.verbose;
+    let report = run_scan(&selected, &ctx, None);
+
+    if let Some(path) = &args.output {
+        util::write_atomic(path, &report.to_json_pretty())
+            .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    }
+
+    if args.json {
+        write_stdout(&format!("{}\n", report.to_json_pretty()));
+    } else {
+        let color = !args.no_color
+            && std::env::var_os("NO_COLOR").is_none()
+            && std::io::stdout().is_terminal();
+        let mut text = render_human(&report, args.verbose, color);
+        if let Some(path) = &args.output {
+            let _ = write!(text, "\nJSON report written to {}\n", path.display());
+        }
+        write_stdout(&text);
+    }
+
+    let counts = &report.summary.counts;
+    Ok(if counts.fail > 0 {
+        2
+    } else if counts.warning > 0 || counts.error > 0 {
+        1
+    } else {
+        0
+    })
+}
+
+/// Write to stdout, tolerating a closed pipe (for example `yata-cli list | head`).
+fn write_stdout(text: &str) {
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let _ = lock.write_all(text.as_bytes());
+    let _ = lock.flush();
+}
+
+fn parse_category(raw: &str) -> Result<Category, String> {
+    let needle = raw.to_lowercase();
+    Category::ALL
+        .into_iter()
+        .find(|c| {
+            c.label().eq_ignore_ascii_case(&needle) || c.short().eq_ignore_ascii_case(&needle)
+        })
+        .ok_or_else(|| {
+            let choices: Vec<String> = Category::ALL
+                .iter()
+                .map(|c| c.short().to_string())
+                .collect();
+            format!(
+                "unknown category `{raw}`; choose one of: {}",
+                choices.join(", ")
+            )
+        })
+}
+
+struct Paint {
+    on: bool,
+}
+
+impl Paint {
+    fn wrap(&self, code: &str, text: &str) -> String {
+        if self.on {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+    fn bold(&self, text: &str) -> String {
+        self.wrap("1", text)
+    }
+    fn dim(&self, text: &str) -> String {
+        self.wrap("2", text)
+    }
+    fn green(&self, text: &str) -> String {
+        self.wrap("32", text)
+    }
+    fn amber(&self, text: &str) -> String {
+        self.wrap("33", text)
+    }
+    fn red(&self, text: &str) -> String {
+        self.wrap("31", text)
+    }
+    fn cyan(&self, text: &str) -> String {
+        self.wrap("36", text)
+    }
+    fn status(&self, status: Status) -> String {
+        match status {
+            Status::Pass => self.green("PASS"),
+            Status::Info => self.cyan("INFO"),
+            Status::Warning => self.amber("WARN"),
+            Status::Fail => self.red("FAIL"),
+            Status::Skipped => self.dim("SKIP"),
+            Status::Error => self.red("ERR "),
+        }
+    }
+}
+
+fn render_human(report: &ScanReport, verbose: bool, color: bool) -> String {
+    let p = Paint { on: color };
+    let s = &report.summary;
+    let host = &report.host;
+    let mut out = String::new();
+
+    out.push_str(&p.bold(&format!(
+        "Yata Guard {}  ·  read-only security check",
+        report.version
+    )));
+    out.push('\n');
+    out.push_str(&format!(
+        "Host    {} ({}, kernel {}, {})\n",
+        host.hostname, host.os_name, host.kernel, host.arch
+    ));
+    out.push_str(&format!(
+        "Time    {}   Duration {} ms   Privilege {}\n",
+        p.dim(&report.generated_at),
+        s.duration_ms,
+        if s.elevated {
+            "administrator"
+        } else {
+            "normal user"
+        }
+    ));
+
+    let grade_label = s.grade.label();
+    let grade_color = match s.grade {
+        Grade::A | Grade::B => p.green(grade_label),
+        Grade::C | Grade::D => p.amber(grade_label),
+        Grade::F => p.red(grade_label),
+        Grade::None => p.dim(grade_label),
+    };
+    out.push('\n');
+    out.push_str(&format!(
+        "{}  {} / 100  grade {} ({})\n",
+        p.bold("Security score"),
+        p.bold(&s.score.to_string()),
+        grade_color,
+        s.verdict
+    ));
+    out.push_str(&format!(
+        "  {} pass  {} review  {} risk  {} info  {} skipped  {} errors\n",
+        p.green(&s.counts.pass.to_string()),
+        p.amber(&s.counts.warning.to_string()),
+        p.red(&s.counts.fail.to_string()),
+        p.cyan(&s.counts.info.to_string()),
+        p.dim(&s.counts.skipped.to_string()),
+        s.counts.error
+    ));
+
+    out.push_str(&p.bold("\nCategories\n"));
+    for cat in &s.categories {
+        let bar_width = 18usize;
+        let filled = ((cat.score as usize * bar_width) / 100).min(bar_width);
+        let bar = format!("{}{}", "#".repeat(filled), "-".repeat(bar_width - filled));
+        let bar_painted = match cat.grade {
+            Grade::A | Grade::B => p.green(&bar),
+            Grade::C | Grade::D => p.amber(&bar),
+            Grade::F => p.red(&bar),
+            Grade::None => p.dim(&bar),
+        };
+        out.push_str(&format!(
+            "  {:<11} {:>3} / 100  {}  {}\n",
+            cat.category.label(),
+            cat.score,
+            bar_painted,
+            p.dim(cat.category.blurb())
+        ));
+    }
+
+    out.push('\n');
+    for category in Category::ALL {
+        let checks: Vec<_> = report
+            .checks
+            .iter()
+            .filter(|r| r.meta.category == category)
+            .collect();
+        if checks.is_empty() {
+            continue;
+        }
+        out.push_str(&p.bold(&format!(
+            "{}  {}",
+            category.label(),
+            p.dim(&format!("({})", checks.len()))
+        )));
+        out.push('\n');
+        for report_line in checks {
+            let m = report_line.meta;
+            let o = &report_line.outcome;
+            out.push_str(&format!(
+                "  [{}] {} {:<34} {}\n",
+                p.status(o.status),
+                p.dim(m.id),
+                m.title,
+                o.summary
+            ));
+            if verbose {
+                for detail in &o.details {
+                    out.push_str(&format!(
+                        "         {:<30} {}\n",
+                        p.dim(&detail.label),
+                        detail.value
+                    ));
+                    if let Some(note) = &detail.note {
+                        out.push_str(&format!("         {:<30} {}\n", "", p.dim(note)));
+                    }
+                }
+            } else if matches!(o.status, Status::Fail | Status::Warning) && !o.details.is_empty() {
+                for detail in o
+                    .details
+                    .iter()
+                    .filter(|d| matches!(d.status, Status::Fail | Status::Warning))
+                    .take(3)
+                {
+                    let line = format!("{}: {}", detail.label, detail.value);
+                    out.push_str(&format!("         {} {}\n", p.dim("·"), line));
+                }
+            }
+        }
+        out.push('\n');
+    }
+
+    let mut attention = Vec::new();
+    for line in &report.checks {
+        if matches!(line.outcome.status, Status::Fail | Status::Warning) {
+            let remediation = line
+                .outcome
+                .remediation
+                .as_deref()
+                .unwrap_or(line.meta.remediation);
+            attention.push((
+                line.meta.id,
+                line.meta.title,
+                remediation,
+                line.outcome.status,
+            ));
+        }
+    }
+    if !attention.is_empty() {
+        out.push_str(&p.bold("Needs attention\n"));
+        for (id, title, remediation, status) in attention {
+            out.push_str(&format!(
+                "  [{}] {} {}\n",
+                p.status(status),
+                p.dim(id),
+                title
+            ));
+            out.push_str(&format!("      {}\n", wrap_text(remediation, 96, 6)));
+        }
+        out.push('\n');
+    }
+
+    if s.counts.skipped > 0 {
+        out.push_str(&p.dim(&format!(
+            "{} check(s) skipped. Use --elevated for administrator-only checks, or -v for details.\n",
+            s.counts.skipped
+        )));
+    }
+    out.push_str(&p.dim(
+        "Score excludes informational and skipped checks. Exit code: 0 clean, 1 review, 2 risk. Report: --json\n",
+    ));
+    out
+}
+
+fn wrap_text(text: &str, width: usize, indent: usize) -> String {
+    let mut out = String::new();
+    let mut line_len = 0usize;
+    for word in text.split_whitespace() {
+        if line_len > 0 && line_len + word.len() + 1 > width {
+            out.push('\n');
+            out.push_str(&" ".repeat(indent));
+            line_len = 0;
+        } else if line_len > 0 {
+            out.push(' ');
+            line_len += 1;
+        }
+        out.push_str(word);
+        line_len += word.len();
+    }
+    out
+}

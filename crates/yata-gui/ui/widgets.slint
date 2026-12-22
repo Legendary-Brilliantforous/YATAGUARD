@@ -1,0 +1,583 @@
+import { Theme } from "theme.slint";
+import { CheckItem, DetailItem, PriorityItem } from "model.slint";
+
+export component LogoMark inherits Rectangle {
+    width: 40px;
+    height: 44px;
+    background: transparent;
+
+    Path {
+        width: 32px;
+        height: 26px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 32;
+        viewbox-height: 26;
+        commands: "M 2 14 C 2 6 10 2 15 2 C 20 2 28 6 28 14 C 28 22 20 26 15 26 C 10 26 2 22 2 14 Z";
+        stroke: Theme.accent;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+    Path {
+        width: 5px;
+        height: 5px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 32;
+        viewbox-height: 26;
+        commands: "M 15 11.5 A 2.5 2.5 0 1 0 15 16.5 A 2.5 2.5 0 1 0 15 11.5 Z";
+        fill: Theme.accent-bright;
+    }
+    Path {
+        width: 32px;
+        height: 26px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 32;
+        viewbox-height: 26;
+        commands: "M 7 17 L 12 20";
+        stroke: Theme.accent-bright;
+        stroke-width: 1.4px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+}
+
+export component StatusPill inherits Rectangle {
+    in property <string> status: "skipped";
+    width: 64px;
+    height: 22px;
+    border-radius: 6px;
+    background: Theme.status-bg(root.status);
+
+    Text {
+        text: Theme.status-label(root.status);
+        color: Theme.status-color(root.status);
+        font-family: "Inter";
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.8px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <color> fg: Theme.dim;
+    in property <bool> bordered: true;
+    height: 22px;
+    border-radius: 6px;
+    background: #FFFFFF08;
+    border-width: 1px;
+    border-color: root.bordered ? #FFFFFF14 : transparent;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.fg;
+            font-family: "Inter";
+            font-size: 11px;
+            font-weight: 600;
+        }
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 38px;
+    border-radius: 9px;
+    background: ta.pressed ? #2AA98C : (ta.has-hover ? @linear-gradient(180deg, #C9F9E6 0%, #4FE3B0 100%) : @linear-gradient(180deg, #8FF5D9 0%, #4FE3B0 100%));
+    animate background { duration: 120ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: #05120D;
+            font-family: "Inter";
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component GhostButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: false;
+    in property <bool> usable: true;
+    callback clicked();
+    height: 38px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.accent ? #4FE3B044 : Theme.line;
+    background: ta.has-hover ? #FFFFFF0F : #FFFFFF07;
+    opacity: root.usable ? 1 : 0.45;
+    animate background { duration: 120ms; }
+
+    ta := TouchArea {
+        enabled: root.usable;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.accent ? Theme.accent-bright : Theme.text;
+            font-family: "Inter";
+            font-size: 12.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component CloseButton inherits Rectangle {
+    callback clicked();
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: ta.has-hover ? #FFFFFF10 : transparent;
+    animate background { duration: 120ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        x: 9px;
+        y: 9px;
+        width: 12px;
+        height: 12px;
+        commands: "M 0 0 L 12 12 M 12 0 L 0 12";
+        stroke: ta.has-hover ? Theme.text : Theme.dim;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+}
+
+export component Chevron inherits Path {
+    width: 6px;
+    height: 10px;
+    commands: "M 0 0 L 5 5 L 0 10";
+    stroke-width: 1.6px;
+    stroke-line-cap: round;
+    fill: transparent;
+}
+
+export component ScoreRing inherits Rectangle {
+    in property <string> score-text: "–";
+    in property <string> grade: "-";
+    in property <string> verdict: "Awaiting scan";
+    in property <bool> empty: true;
+    in property <string> track;
+    in property <string> arc;
+    width: 196px;
+    height: 196px;
+    background: transparent;
+
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        height: parent.height - 20px;
+        border-radius: self.width / 2;
+        background: @linear-gradient(180deg, #12211D 0%, #0B1714 100%);
+        border-width: 1px;
+        border-color: #FFFFFF0A;
+    }
+    Path {
+        x: 6px;
+        y: 6px;
+        width: 184px;
+        height: 184px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 180;
+        viewbox-height: 180;
+        commands: root.track;
+        stroke: #1A2B26;
+        stroke-width: 9px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+    Path {
+        x: 6px;
+        y: 6px;
+        width: 184px;
+        height: 184px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 180;
+        viewbox-height: 180;
+        commands: root.arc;
+        stroke: Theme.grade-color(root.grade);
+        stroke-width: 9px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+
+    VerticalLayout {
+        padding-top: 26px;
+        alignment: center;
+        spacing: 0px;
+
+        Text {
+            text: root.score-text;
+            color: root.empty ? Theme.mute : Theme.text;
+            font-family: "Inter";
+            font-size: 52px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.empty ? "awaiting scan" : "out of 100";
+            color: Theme.mute;
+            font-family: "Inter";
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.6px;
+            horizontal-alignment: center;
+        }
+        Rectangle { height: 10px; background: transparent; }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 112px;
+                height: 26px;
+                border-radius: 13px;
+                background: #FFFFFF08;
+                border-width: 1px;
+                border-color: Theme.grade-color(root.grade);
+
+                HorizontalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.empty ? "GRADE –" : "GRADE " + root.grade;
+                        color: Theme.grade-color(root.grade);
+                        font-family: "Inter";
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        Rectangle { height: 8px; background: transparent; }
+        Text {
+            text: root.verdict;
+            color: root.empty ? Theme.mute : Theme.grade-color(root.grade);
+            font-family: "Inter";
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component StatChip inherits Rectangle {
+    in property <string> value;
+    in property <string> label;
+    in property <string> status: "info";
+    horizontal-stretch: 1;
+    height: 58px;
+    border-radius: 11px;
+    background: #FFFFFF05;
+    border-width: 1px;
+    border-color: #FFFFFF0B;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 4px;
+                background: Theme.status-color(root.status);
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.value;
+                color: Theme.text;
+                font-family: "Inter";
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Text {
+                text: root.label;
+                color: Theme.mute;
+                font-family: "Inter";
+                font-size: 9.5px;
+                font-weight: 700;
+                letter-spacing: 0.7px;
+            }
+        }
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> trailing: "";
+    in property <string> tone: "none";
+    in property <bool> active: false;
+    callback picked();
+    height: 32px;
+    border-radius: 8px;
+    background: root.active ? #4FE3B014 : (ta.has-hover ? #FFFFFF08 : transparent);
+    animate background { duration: 120ms; }
+
+    Rectangle {
+        x: 0;
+        y: 6px;
+        width: 3px;
+        height: 20px;
+        border-radius: 2px;
+        background: Theme.accent;
+        visible: root.active;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        alignment: space-between;
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.dim;
+            font-family: "Inter";
+            font-size: 13px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.trailing;
+            color: root.trailing == "" ? Theme.mute : Theme.tone-color(root.tone);
+            font-family: "Inter";
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+}
+
+export component CheckRow inherits Rectangle {
+    in property <CheckItem> item;
+    in property <bool> selected: false;
+    callback picked();
+    height: 66px;
+    border-radius: 10px;
+    background: root.selected ? #12211D : (ta.has-hover ? #12211D : #0B1714);
+    border-width: 1px;
+    border-color: root.selected ? #4FE3B066 : #FFFFFF0A;
+    animate background { duration: 100ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 12px;
+
+        StatusPill {
+            status: root.item.status;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            alignment: center;
+            Text {
+                text: root.item.title;
+                color: Theme.text;
+                font-family: "Inter";
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.summary;
+                color: Theme.dim;
+                font-family: "Inter";
+                font-size: 12.5px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            alignment: center;
+            Text {
+                text: root.item.id;
+                color: Theme.mute;
+                font-family: "DejaVu Sans Mono";
+                font-size: 10.5px;
+                horizontal-alignment: right;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                Text {
+                    text: root.item.category-label;
+                    color: Theme.mute;
+                    font-family: "Inter";
+                    font-size: 10.5px;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.severity-color(root.item.severity);
+                    }
+                }
+            }
+        }
+        Chevron {
+            stroke: root.selected ? Theme.accent : #2A4A44;
+        }
+    }
+}
+
+export component PriorityCard inherits Rectangle {
+    in property <PriorityItem> item;
+    callback picked();
+    height: 62px;
+    border-radius: 12px;
+    background: ta.has-hover ? #12211D : #0C1A16;
+    border-width: 1px;
+    border-color: ta.has-hover ? #FFFFFF1A : #FFFFFF0D;
+    animate background { duration: 120ms; }
+
+    Rectangle {
+        x: 0;
+        y: 11px;
+        width: 3px;
+        height: 40px;
+        border-radius: 2px;
+        background: Theme.status-color(root.item.status);
+    }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        spacing: 12px;
+
+        StatusPill {
+            status: root.item.status;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.item.title;
+                color: Theme.text;
+                font-family: "Inter";
+                font-size: 13.5px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.summary;
+                color: Theme.dim;
+                font-family: "Inter";
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Chip {
+            label: root.item.severity;
+            fg: Theme.severity-color(root.item.severity);
+        }
+        Chevron {
+            stroke: #2A4A44;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+}
+
+export component DetailLine inherits VerticalLayout {
+    in property <DetailItem> item;
+    spacing: 0px;
+    padding-top: 7px;
+    padding-bottom: 8px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        VerticalLayout {
+            width: 8px;
+            padding-top: 5px;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.status-color(root.item.status);
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            Text {
+                text: root.item.label;
+                color: Theme.dim;
+                font-family: "DejaVu Sans Mono";
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.item.value;
+                color: Theme.text;
+                font-family: "Inter";
+                font-size: 12.5px;
+                wrap: word-wrap;
+            }
+            if root.item.note != "" : Text {
+                text: root.item.note;
+                color: Theme.mute;
+                font-family: "Inter";
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component SectionLabel inherits Text {
+    color: Theme.mute;
+    font-family: "Inter";
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1.1px;
+}

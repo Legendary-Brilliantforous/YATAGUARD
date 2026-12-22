@@ -1,0 +1,23 @@
+[package]
+name = "yata-gui"
+description = "Desktop application for Yata Guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yata-guard"
+path = "src/main.rs"
+
+[dependencies]
+yata-core = { path = "../yata-core" }
+slint.workspace = true
+serde_json.workspace = true
+# Toggle fontique's dlopen backend so the GUI builds without fontconfig
+# development headers; libfontconfig.so.1 is loaded at runtime instead.
+# (Slint does not re-export this feature from its own facade crate.)
+i-slint-common = { version = "=1.19.1", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build.workspace = true

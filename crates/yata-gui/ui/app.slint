@@ -1,0 +1,1014 @@
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { CheckItem, DetailItem, CategoryItem, PriorityItem } from "model.slint";
+import {
+    LogoMark, StatusPill, Chip, PrimaryButton, GhostButton, CloseButton, Chevron,
+    ScoreRing, StatChip, NavItem, CheckRow, PriorityCard, DetailLine, SectionLabel,
+} from "widgets.slint";
+
+component CategoryRow inherits Rectangle {
+    in property <CategoryItem> cat;
+    callback picked();
+    height: 78px;
+    border-radius: 12px;
+    background: ta.has-hover ? #12211D : #0B1714;
+    border-width: 1px;
+    border-color: ta.has-hover ? #FFFFFF16 : #FFFFFF0A;
+    animate background { duration: 120ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 14px;
+
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            border-radius: 11px;
+            background: #FFFFFF06;
+            border-width: 1px;
+            border-color: #FFFFFF0E;
+            Text {
+                text: root.cat.grade;
+                color: root.cat.grade == "-" ? Theme.mute : Theme.grade-color(root.cat.grade);
+                font-family: "Inter";
+                font-size: 17px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: root.cat.label;
+                    color: Theme.text;
+                    font-family: "Inter";
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.cat.summary;
+                    color: Theme.mute;
+                    font-family: "Inter";
+                    font-size: 11px;
+                }
+            }
+            Text {
+                text: root.cat.blurb;
+                color: Theme.dim;
+                font-family: "Inter";
+                font-size: 12px;
+                overflow: elide;
+            }
+            Rectangle {
+                height: 5px;
+                border-radius: 3px;
+                background: #122019;
+                Rectangle {
+                    width: (parent.width * root.cat.pct) / 100;
+                    height: 100%;
+                    border-radius: 3px;
+                    background: Theme.tone-color(root.cat.tone);
+                }
+            }
+        }
+        VerticalLayout {
+            width: 42px;
+            spacing: 1px;
+            alignment: center;
+            Text {
+                text: root.cat.score-text;
+                color: root.cat.grade == "-" ? Theme.mute : Theme.tone-color(root.cat.tone);
+                font-family: "Inter";
+                font-size: 19px;
+                font-weight: 700;
+                horizontal-alignment: right;
+            }
+            Text {
+                text: "score";
+                color: Theme.mute;
+                font-family: "Inter";
+                font-size: 9.5px;
+                letter-spacing: 0.6px;
+                horizontal-alignment: right;
+            }
+        }
+        Chevron {
+            stroke: #2A4A44;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Yata Guard";
+    width: 1300px;
+    height: 700px;
+    background: Theme.bg;
+    default-font-family: "Inter";
+    default-font-size: 13px;
+
+    // ---- State driven from Rust -------------------------------------------
+    in-out property <bool> scanning: false;
+    in-out property <bool> has-report: false;
+    in-out property <string> view: "overview";
+    in-out property <string> active-category: "";
+
+    in-out property <string> scan-progress: "Scanning…";
+    in-out property <string> notice: "";
+    in-out property <string> page-title: "Security overview";
+    in-out property <string> page-subtitle: "Run a scan to inspect this machine";
+
+    in-out property <string> score-text: "–";
+    in-out property <string> grade-text: "-";
+    in-out property <string> verdict: "Awaiting scan";
+    in-out property <string> ring-track: "M 90 14 A 76 76 0 1 1 90 166 A 76 76 0 1 1 90 14";
+    in-out property <string> ring-arc: "";
+    in-out property <string> tone: "none";
+
+    in-out property <string> hero-title: "Your machine at a glance";
+    in-out property <string> hero-blurb: "Yata Guard inspects this Linux machine with read-only checks. Nothing is changed, and every finding comes with a recommended fix.";
+    in-out property <string> mode-label: "Standard user";
+    in-out property <bool> elevated: false;
+
+    in-out property <string> pass-text: "–";
+    in-out property <string> warn-text: "–";
+    in-out property <string> fail-text: "–";
+    in-out property <string> skip-text: "–";
+    in-out property <string> info-text: "–";
+    in-out property <string> checks-text: "39 checks";
+    in-out property <string> checks-trailing: "";
+    in-out property <string> hero-meta: "";
+
+    in-out property <string> category-count: "0 categories";
+    in-out property <string> attention-count: "";
+
+    in-out property <string> list-heading: "";
+    in-out property <string> list-count: "";
+
+    in-out property <string> host-name: "–";
+    in-out property <string> host-os: "";
+    in-out property <string> host-kernel: "";
+    in-out property <string> host-session: "Normal user";
+    in-out property <string> version-text: "v0.1.0";
+
+    in-out property <[CategoryItem]> categories: [];
+    in-out property <[CheckItem]> visible-checks: [];
+    in-out property <[PriorityItem]> priorities: [];
+
+    in-out property <string> sel-id: "";
+    in-out property <string> sel-title: "";
+    in-out property <string> sel-status: "skipped";
+    in-out property <string> sel-summary: "";
+    in-out property <string> sel-category: "";
+    in-out property <string> sel-category-key: "";
+    in-out property <string> sel-severity: "";
+    in-out property <string> sel-duration: "";
+    in-out property <string> sel-why: "";
+    in-out property <string> sel-remediation: "";
+    in-out property <string> sel-fix-title: "HOW TO FIX IT";
+    in-out property <bool> sel-skipped: false;
+    in-out property <[DetailItem]> sel-details: [];
+    in-out property <[string]> sel-refs: [];
+    in-out property <string> sel-tags: "";
+
+    // ---- Actions back to Rust ---------------------------------------------
+    callback request-scan();
+    callback request-cancel();
+    callback request-export();
+    callback navigate(string);
+    callback request-check(int);
+    callback clear-check();
+    callback show-check-by-id(string);
+
+    // ---- Sidebar ------------------------------------------------------------
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: Theme.side-w;
+        height: 100%;
+        background: Theme.sidebar;
+
+        Rectangle {
+            x: parent.width - 1px;
+            width: 1px;
+            height: 100%;
+            background: Theme.line-soft;
+        }
+
+        VerticalLayout {
+            padding-top: 16px;
+            padding-bottom: 12px;
+            spacing: 0px;
+
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                spacing: 12px;
+                alignment: start;
+
+                LogoMark { width: 34px; height: 38px; }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "Yata Guard";
+                        color: Theme.text;
+                        font-family: "Inter";
+                        font-size: 17px;
+                        font-weight: 700;
+                        letter-spacing: 0.2px;
+                    }
+                    Text {
+                        text: "Read-only security console";
+                        color: Theme.mute;
+                        font-family: "Inter";
+                        font-size: 10.5px;
+                        letter-spacing: 0.4px;
+                    }
+                }
+            }
+
+            Rectangle { height: 16px; background: transparent; }
+
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-top: 2px;
+                    Text {
+                        text: "OVERVIEW";
+                        color: Theme.mute;
+                        font-family: "Inter";
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        letter-spacing: 1.3px;
+                    }
+                }
+                Rectangle { height: 2px; background: transparent; }
+                NavItem {
+                    label: "Security overview";
+                    trailing: root.has-report ? root.score-text : "";
+                    tone: root.tone;
+                    active: root.view == "overview";
+                    picked => { root.navigate("overview"); }
+                }
+                NavItem {
+                    label: "All checks";
+                    trailing: root.has-report ? root.checks-trailing : "";
+                    tone: root.tone;
+                    active: root.view == "checks" && root.active-category == "";
+                    picked => { root.navigate("all"); }
+                }
+
+                Rectangle { height: 12px; background: transparent; }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-top: 2px;
+                    Text {
+                        text: "CATEGORIES";
+                        color: Theme.mute;
+                        font-family: "Inter";
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        letter-spacing: 1.3px;
+                    }
+                }
+                Rectangle { height: 2px; background: transparent; }
+                for cat in root.categories : NavItem {
+                    label: cat.label;
+                    trailing: cat.score-text;
+                    tone: cat.tone;
+                    active: root.view == "checks" && root.active-category == cat.key;
+                    picked => { root.navigate(cat.key); }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; background: transparent; min-height: 16px; }
+
+            VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 5px;
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line-soft;
+                }
+                Rectangle { height: 8px; background: transparent; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Rectangle {
+                        y: 5px;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: root.has-report ? Theme.green : Theme.mute;
+                    }
+                    Text {
+                        text: root.host-name;
+                        color: Theme.text;
+                        font-family: "Inter";
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    text: root.host-os;
+                    color: Theme.dim;
+                    font-family: "Inter";
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.host-kernel;
+                    color: Theme.mute;
+                    font-family: "DejaVu Sans Mono";
+                    font-size: 10.5px;
+                    overflow: elide;
+                }
+                Rectangle { height: 4px; background: transparent; }
+                HorizontalLayout {
+                    width: 100%;
+                    alignment: space-between;
+                    Text {
+                        text: root.host-session;
+                        color: Theme.mute;
+                        font-family: "Inter";
+                        font-size: 11px;
+                    }
+                    Text {
+                        text: root.version-text;
+                        color: Theme.mute;
+                        font-family: "Inter";
+                        font-size: 11px;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Main column --------------------------------------------------------
+    Rectangle {
+        x: Theme.side-w;
+        width: parent.width - Theme.side-w;
+        height: 100%;
+        background: Theme.bg;
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Top bar
+            Rectangle {
+                height: 78px;
+                background: Theme.bg;
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.line-soft;
+                }
+                HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 24px;
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: root.page-title;
+                            color: Theme.text;
+                            font-family: "Inter";
+                            font-size: 21px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.page-subtitle;
+                            color: Theme.mute;
+                            font-family: "Inter";
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.scanning : Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: #4FE3B014;
+                        border-width: 1px;
+                        border-color: #4FE3B033;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            alignment: center;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.accent;
+                            }
+                            Text {
+                                text: root.scan-progress;
+                                color: Theme.accent-bright;
+                                font-family: "Inter";
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    GhostButton {
+                        label: "Export report";
+                        usable: root.has-report && !root.scanning;
+                        clicked => { root.request-export(); }
+                    }
+                    if root.scanning : GhostButton {
+                        label: "Stop";
+                        accent: true;
+                        clicked => { root.request-cancel(); }
+                    }
+                    if !root.scanning : PrimaryButton {
+                        label: root.has-report ? "Rescan" : "Run scan";
+                        clicked => { root.request-scan(); }
+                    }
+                }
+            }
+
+            // Transient notice
+            if root.notice != "" : Rectangle {
+                height: 36px;
+                background: #4FE3B010;
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: #4FE3B01F;
+                }
+                HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 24px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: root.notice;
+                        color: Theme.accent-bright;
+                        font-family: "Inter";
+                        font-size: 12px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Dismiss";
+                        color: Theme.mute;
+                        font-family: "Inter";
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.notice = ""; }
+                }
+            }
+
+            // Content row
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // Center: overview or check list
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 100%;
+                    clip: true;
+                    background: Theme.bg;
+
+                    if root.view == "overview" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 24px;
+                            padding-bottom: 28px;
+                            spacing: 16px;
+
+                            // Hero
+                            Rectangle {
+                                height: 240px;
+                                border-radius: 16px;
+                                background: @linear-gradient(125deg, #122019 0%, #0B1714 55%, #101A15 100%);
+                                border-width: 1px;
+                                border-color: #FFFFFF0F;
+                                clip: true;
+
+                                HorizontalLayout {
+                                    padding: 22px;
+                                    spacing: 26px;
+
+                                    ScoreRing {
+                                        score-text: root.score-text;
+                                        grade: root.grade-text;
+                                        verdict: root.verdict;
+                                        empty: !root.has-report;
+                                        track: root.ring-track;
+                                        arc: root.ring-arc;
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 10px;
+                                        alignment: center;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            Text {
+                                                text: root.hero-title;
+                                                color: Theme.text;
+                                                font-family: "Inter";
+                                                font-size: 23px;
+                                                font-weight: 700;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            Chip {
+                                                label: root.mode-label;
+                                                fg: root.elevated ? Theme.accent-bright : Theme.dim;
+                                            }
+                                            if root.hero-meta != "" : Chip {
+                                                label: root.hero-meta;
+                                                fg: Theme.mute;
+                                                bordered: false;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.hero-blurb;
+                                            color: Theme.dim;
+                                            font-family: "Inter";
+                                            font-size: 13px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Stat cards
+                            HorizontalLayout {
+                                spacing: 9px;
+                                StatChip { value: root.pass-text; label: "PASSED"; status: "pass"; }
+                                StatChip { value: root.warn-text; label: "TO REVIEW"; status: "warning"; }
+                                StatChip { value: root.fail-text; label: "AT RISK"; status: "fail"; }
+                                StatChip { value: root.skip-text; label: "SKIPPED"; status: "skipped"; }
+                                StatChip { value: root.info-text; label: "INFO"; status: "info"; }
+                            }
+
+                            // Needs attention
+                            if root.has-report && root.priorities.length > 0 : VerticalLayout {
+                                spacing: 9px;
+                                HorizontalLayout {
+                                    width: 100%;
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Needs attention";
+                                        color: Theme.text;
+                                        font-family: "Inter";
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: root.attention-count;
+                                        color: Theme.mute;
+                                        font-family: "Inter";
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                for item in root.priorities : PriorityCard {
+                                    item: item;
+                                    picked => { root.show-check-by-id(item.id); }
+                                }
+                            }
+
+                            if root.has-report && root.priorities.length == 0 : Rectangle {
+                                height: 64px;
+                                border-radius: 12px;
+                                background: #4FE3B00D;
+                                border-width: 1px;
+                                border-color: #4FE3B033;
+                                HorizontalLayout {
+                                    padding-left: 18px;
+                                    padding-right: 18px;
+                                    spacing: 12px;
+                                    alignment: start;
+                                    Rectangle {
+                                        y: 26px;
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: Theme.green;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Nothing needs attention";
+                                            color: Theme.green;
+                                            font-family: "Inter";
+                                            font-size: 13.5px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Every scored check passed or reported informational findings only.";
+                                            color: Theme.dim;
+                                            font-family: "Inter";
+                                            font-size: 12px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !root.has-report : Rectangle {
+                                height: 64px;
+                                border-radius: 12px;
+                                background: #FFFFFF05;
+                                border-width: 1px;
+                                border-color: #FFFFFF0D;
+                                HorizontalLayout {
+                                    padding-left: 18px;
+                                    padding-right: 18px;
+                                    spacing: 12px;
+                                    alignment: start;
+                                    Rectangle {
+                                        y: 26px;
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: Theme.accent;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "No scan has been run yet";
+                                            color: Theme.text;
+                                            font-family: "Inter";
+                                            font-size: 13.5px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Choose Run scan above. The first pass is quick, read-only and needs no administrator rights.";
+                                            color: Theme.dim;
+                                            font-family: "Inter";
+                                            font-size: 12px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Categories
+                            VerticalLayout {
+                                spacing: 9px;
+                                HorizontalLayout {
+                                    width: 100%;
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Categories";
+                                        color: Theme.text;
+                                        font-family: "Inter";
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: root.category-count;
+                                        color: Theme.mute;
+                                        font-family: "Inter";
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                for cat in root.categories : CategoryRow {
+                                    cat: cat;
+                                    picked => { root.navigate(cat.key); }
+                                }
+                                Rectangle { vertical-stretch: 1; min-height: 0px; background: transparent; }
+                            }
+                        }
+                    }
+
+                    if root.view != "overview" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 22px;
+                            padding-bottom: 28px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                width: 100%;
+                                alignment: space-between;
+                                spacing: 14px;
+                                Text {
+                                    text: root.list-heading;
+                                    color: Theme.dim;
+                                    font-family: "Inter";
+                                    font-size: 12.5px;
+                                    horizontal-stretch: 1;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: root.list-count;
+                                    color: Theme.mute;
+                                    font-family: "Inter";
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.visible-checks.length == 0 : Rectangle {
+                                height: 150px;
+                                border-radius: 12px;
+                                background: #FFFFFF04;
+                                border-width: 1px;
+                                border-color: #FFFFFF0A;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 6px;
+                                    Text {
+                                        text: root.has-report ? "Nothing matches the current filter" : "No scan results yet";
+                                        color: Theme.text;
+                                        font-family: "Inter";
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.has-report ? "Pick another category in the sidebar." : "Run a scan to populate this list.";
+                                        color: Theme.mute;
+                                        font-family: "Inter";
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+
+                            for item in root.visible-checks : CheckRow {
+                                item: item;
+                                selected: root.sel-id == item.id;
+                                picked => { root.request-check(item.key); }
+                            }
+                            Rectangle { vertical-stretch: 1; min-height: 0px; background: transparent; }
+                        }
+                    }
+                }
+
+                // Right: detail panel
+                Rectangle {
+                    width: Theme.detail-w;
+                    height: 100%;
+                    background: Theme.sidebar;
+
+                    Rectangle {
+                        x: 0;
+                        width: 1px;
+                        height: 100%;
+                        background: Theme.line-soft;
+                    }
+
+                    if root.sel-id == "" : VerticalLayout {
+                        alignment: center;
+                        padding-left: 40px;
+                        padding-right: 40px;
+                        spacing: 12px;
+
+                        Rectangle {
+                            width: 58px;
+                            height: 58px;
+                            border-radius: 16px;
+                            background: #FFFFFF06;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            LogoMark {
+                                x: 14px;
+                                y: 13px;
+                                width: 30px;
+                                height: 33px;
+                                opacity: 0.55;
+                            }
+                        }
+                        Rectangle { height: 2px; background: transparent; }
+                        Text {
+                            text: "Select a check";
+                            color: Theme.text;
+                            font-family: "Inter";
+                            font-size: 15px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Choose a check from the list to see its evidence, why it matters and the recommended fix. Every check is read-only.";
+                            color: Theme.mute;
+                            font-family: "Inter";
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if root.sel-id != "" : VerticalLayout {
+                        spacing: 0px;
+
+                        // Detail header
+                        Rectangle {
+                            height: 62px;
+                            background: Theme.sidebar;
+                            Rectangle {
+                                y: parent.height - 1px;
+                                width: 100%;
+                                height: 1px;
+                                background: Theme.line-soft;
+                            }
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                Text {
+                                    text: root.sel-id;
+                                    color: Theme.accent;
+                                    font-family: "DejaVu Sans Mono";
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                StatusPill {
+                                    status: root.sel-status;
+                                }
+                                CloseButton {
+                                    clicked => { root.clear-check(); }
+                                }
+                            }
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            width: 100%;
+                            VerticalLayout {
+                                width: 100%;
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                padding-top: 18px;
+                                padding-bottom: 26px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: root.sel-title;
+                                    color: Theme.text;
+                                    font-family: "Inter";
+                                    font-size: 18px;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Chip {
+                                        label: root.sel-category;
+                                        fg: Theme.accent-bright;
+                                        bordered: false;
+                                    }
+                                    Chip {
+                                        label: root.sel-severity;
+                                        fg: Theme.severity-color(root.sel-severity);
+                                        bordered: false;
+                                    }
+                                    Chip {
+                                        label: root.sel-duration;
+                                        fg: Theme.mute;
+                                        bordered: false;
+                                    }
+                                }
+
+                                Text {
+                                    text: root.sel-summary;
+                                    color: Theme.text;
+                                    font-family: "Inter";
+                                    font-size: 13.5px;
+                                    font-weight: 500;
+                                    wrap: word-wrap;
+                                }
+
+                                Rectangle { height: 1px; background: Theme.line-soft; }
+
+                                SectionLabel { text: "WHY IT MATTERS"; }
+                                Text {
+                                    text: root.sel-why;
+                                    color: Theme.dim;
+                                    font-family: "Inter";
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                if root.sel-details.length > 0 : VerticalLayout {
+                                    spacing: 6px;
+                                    SectionLabel { text: "EVIDENCE"; }
+                                    for d in root.sel-details : DetailLine { item: d; }
+                                }
+
+                                if root.sel-remediation != "" : Rectangle {
+                                    border-radius: 12px;
+                                    background: #4FE3B00C;
+                                    border-width: 1px;
+                                    border-color: #4FE3B026;
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 8px;
+                                        SectionLabel {
+                                            text: root.sel-fix-title;
+                                            color: Theme.accent;
+                                        }
+                                        Text {
+                                            text: root.sel-remediation;
+                                            color: Theme.text;
+                                            font-family: "Inter";
+                                            font-size: 12.5px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                if root.sel-refs.length > 0 : VerticalLayout {
+                                    spacing: 5px;
+                                    SectionLabel { text: "REFERENCES"; }
+                                    for r in root.sel-refs : Text {
+                                        text: r;
+                                        color: Theme.blue;
+                                        font-family: "DejaVu Sans Mono";
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                if root.sel-tags != "" : VerticalLayout {
+                                    spacing: 6px;
+                                    SectionLabel { text: "TAGS"; }
+                                    Text {
+                                        text: root.sel-tags;
+                                        color: Theme.mute;
+                                        font-family: "Inter";
+                                        font-size: 11.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                Rectangle { vertical-stretch: 1; min-height: 0px; background: transparent; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

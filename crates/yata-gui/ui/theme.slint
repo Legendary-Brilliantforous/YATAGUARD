@@ -1,0 +1,75 @@
+// Design tokens for Yata Guard: deep green-ink surfaces, sea-glass mint for
+// the brand, and a restrained status palette.
+
+export global Theme {
+    out property <color> bg: #07110E;
+    out property <color> sidebar: #050D0B;
+    out property <color> panel: #0B1714;
+    out property <color> panel-hi: #12211D;
+    out property <color> card: #0C1A16;
+    out property <color> line: #1A2B26;
+    out property <color> line-soft: #122019;
+    out property <color> text: #E8F4EF;
+    out property <color> dim: #9DB8B0;
+    out property <color> mute: #5F7A71;
+    out property <color> accent: #4FE3B0;
+    out property <color> accent-bright: #C9F9E6;
+    out property <color> accent-soft: #123527;
+    out property <color> green: #4FE3B0;
+    out property <color> amber: #F2B45C;
+    out property <color> red: #FF6B7A;
+    out property <color> blue: #6FB7FF;
+
+    out property <length> side-w: 216px;
+    out property <length> detail-w: 392px;
+
+    public pure function status-color(s: string) -> color {
+        if (s == "pass") { return #4FE3B0; }
+        if (s == "warning") { return #F2B45C; }
+        if (s == "fail") { return #FF6B7A; }
+        if (s == "info") { return #6FB7FF; }
+        if (s == "error") { return #FF6B7A; }
+        return #5F7A71;
+    }
+
+    public pure function status-bg(s: string) -> color {
+        if (s == "pass") { return #0E2B23; }
+        if (s == "warning") { return #2B2212; }
+        if (s == "fail") { return #2E1619; }
+        if (s == "info") { return #122534; }
+        if (s == "error") { return #2E1619; }
+        return #122019;
+    }
+
+    public pure function status-label(s: string) -> string {
+        if (s == "pass") { return "PASS"; }
+        if (s == "warning") { return "REVIEW"; }
+        if (s == "fail") { return "RISK"; }
+        if (s == "info") { return "INFO"; }
+        if (s == "error") { return "ERROR"; }
+        return "SKIPPED";
+    }
+
+    public pure function grade-color(g: string) -> color {
+        if (g == "A") { return #4FE3B0; }
+        if (g == "B") { return #8FF5D9; }
+        if (g == "C") { return #F2B45C; }
+        if (g == "D") { return #FF9E6B; }
+        if (g == "F") { return #FF6B7A; }
+        return #2A4A44;
+    }
+
+    public pure function severity-color(s: string) -> color {
+        if (s == "Critical") { return #FF6B7A; }
+        if (s == "High") { return #FF9E6B; }
+        if (s == "Medium") { return #F2B45C; }
+        return #6FB7FF;
+    }
+
+    public pure function tone-color(t: string) -> color {
+        if (t == "pass") { return #4FE3B0; }
+        if (t == "warn") { return #F2B45C; }
+        if (t == "fail") { return #FF6B7A; }
+        return #5F7A71;
+    }
+}
