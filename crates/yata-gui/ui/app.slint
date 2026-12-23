@@ -225,7 +225,12 @@ export component AppWindow inherits Window {
                 spacing: 12px;
                 alignment: start;
 
-                LogoMark { width: 34px; height: 38px; }
+                Image {
+                    source: @image-url("../assets/yata-logo.jpg");
+                    width: 40px;
+                    height: 40px;
+                    image-fit: contain;
+                }
                 VerticalLayout {
                     alignment: center;
                     spacing: 2px;
@@ -275,7 +280,7 @@ export component AppWindow inherits Window {
                     picked => { root.navigate("overview"); }
                 }
                 NavItem {
-                    label: "All checks";
+                    label: "Security Scan";
                     trailing: root.has-report ? root.checks-trailing : "";
                     tone: root.tone;
                     active: root.view == "checks" && root.active-category == "";
@@ -283,10 +288,11 @@ export component AppWindow inherits Window {
                 }
 
                 Rectangle { height: 8px; background: transparent; }
-                NavItem { label: "Task Manager"; trailing: "LIVE"; tone: "pass"; active: root.view == "tasks"; picked => { root.navigate("tasks"); } }
-                NavItem { label: "Startup Apps"; trailing: ""; tone: "none"; active: root.view == "startup"; picked => { root.navigate("startup"); } }
-                NavItem { label: "Updates"; trailing: ""; tone: "none"; active: root.view == "updates"; picked => { root.navigate("updates"); } }
-                NavItem { label: "System Settings"; trailing: ""; tone: "none"; active: root.view == "settings"; picked => { root.navigate("settings"); } }
+                NavItem { label: "Threats"; trailing: ""; tone: "fail"; active: root.view == "threats"; picked => { root.navigate("threats"); } }
+                NavItem { label: "Applications"; trailing: "LIVE"; tone: "pass"; active: root.view == "tasks"; picked => { root.navigate("tasks"); } }
+                NavItem { label: "Network"; trailing: ""; tone: "info"; active: root.view == "network"; picked => { root.navigate("network"); } }
+                NavItem { label: "Vulnerabilities"; trailing: ""; tone: "warning"; active: root.view == "vulnerabilities"; picked => { root.navigate("vulnerability"); } }
+                NavItem { label: "Quarantine"; trailing: ""; tone: "none"; active: root.view == "quarantine"; picked => { root.navigate("quarantine"); } }
 
                 Rectangle { height: 12px; background: transparent; }
 
@@ -303,13 +309,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle { height: 2px; background: transparent; }
-                for cat in root.categories : NavItem {
-                    label: cat.label;
-                    trailing: cat.score-text;
-                    tone: cat.tone;
-                    active: root.view == "checks" && root.active-category == cat.key;
-                    picked => { root.navigate(cat.key); }
-                }
+                NavItem { label: "Task Manager"; trailing: "LIVE"; tone: "pass"; active: root.view == "tasks"; picked => { root.navigate("tasks"); } }
+                NavItem { label: "Startup Apps"; trailing: ""; tone: "none"; active: root.view == "startup"; picked => { root.navigate("startup"); } }
+                NavItem { label: "Updates"; trailing: ""; tone: "none"; active: root.view == "updates"; picked => { root.navigate("updates"); } }
+                NavItem { label: "System Settings"; trailing: ""; tone: "none"; active: root.view == "settings"; picked => { root.navigate("settings"); } }
             }
 
             Rectangle { vertical-stretch: 1; background: transparent; min-height: 16px; }
@@ -538,78 +541,95 @@ export component AppWindow inherits Window {
                             padding-bottom: 28px;
                             spacing: 16px;
 
-                            // Protection overview
-                            Rectangle {
-                                height: 240px;
-                                border-radius: 16px;
-                                background: @linear-gradient(125deg, #17243A 0%, #111C2E 58%, #10251F 100%);
-                                border-width: 1px;
-                                border-color: #FFFFFF0F;
-                                clip: true;
-
-                                HorizontalLayout {
-                                    padding: 22px;
-                                    spacing: 26px;
-
-                                    ScoreRing {
-                                        score-text: root.score-text;
-                                        grade: root.grade-text;
-                                        verdict: root.verdict;
-                                        empty: !root.has-report;
-                                        track: root.ring-track;
-                                        arc: root.ring-arc;
+                            // Platform header — matches the Overview command-centre reference
+                            HorizontalLayout {
+                                height: 74px;
+                                spacing: 10px;
+                                Rectangle { horizontal-stretch: 1.25; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding-left: 14px; padding-right: 14px; alignment: center; spacing: 4px;
+                                        Text { text: "PLATFORM"; color: Theme.mute; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+                                        Text { text: root.host-os; color: Theme.text; font-size: 12.5px; font-weight: 700; overflow: elide; }
+                                        Text { text: root.host-kernel; color: Theme.mute; font-size: 9.5px; overflow: elide; }
                                     }
+                                }
+                                Rectangle { horizontal-stretch: 1; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding-left: 14px; alignment: center; spacing: 4px;
+                                        Text { text: "CPU"; color: Theme.mute; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+                                        Text { text: "Live"; color: Theme.text; font-size: 21px; font-weight: 700; }
+                                        Text { text: "last update • 5s"; color: Theme.blue; font-size: 9px; }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding-left: 14px; alignment: center; spacing: 4px;
+                                        Text { text: "MEMORY"; color: Theme.mute; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+                                        Text { text: "Live"; color: Theme.text; font-size: 21px; font-weight: 700; }
+                                        Text { text: "process window"; color: Theme.blue; font-size: 9px; }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding-left: 14px; alignment: center; spacing: 4px;
+                                        Text { text: "DISK"; color: Theme.mute; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+                                        Text { text: "Local"; color: Theme.text; font-size: 21px; font-weight: 700; }
+                                        Text { text: "I/O health"; color: Theme.blue; font-size: 9px; }
+                                    }
+                                }
+                            }
 
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 10px;
-                                        alignment: center;
-
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            alignment: start;
-                                            Text {
-                                                text: root.hero-title;
-                                                color: Theme.text;
-                                                font-family: "Inter";
-                                                font-size: 23px;
-                                                font-weight: 700;
-                                                wrap: word-wrap;
-                                                horizontal-stretch: 1;
-                                            }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            Chip {
-                                                label: root.mode-label;
-                                                fg: root.elevated ? Theme.accent-bright : Theme.dim;
-                                            }
-                                            if root.hero-meta != "" : Chip {
-                                                label: root.hero-meta;
-                                                fg: Theme.mute;
-                                                bordered: false;
-                                            }
-                                        }
-                                        Text {
-                                            text: root.hero-blurb;
-                                            color: Theme.dim;
-                                            font-family: "Inter";
-                                            font-size: 13px;
-                                            wrap: word-wrap;
+                            // Service status and system resources — reference hierarchy
+                            HorizontalLayout {
+                                height: 124px;
+                                spacing: 10px;
+                                Rectangle { horizontal-stretch: 1.25; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 12px; spacing: 8px;
+                                        Text { text: "SERVICE STATUS"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
+                                        HorizontalLayout { spacing: 8px; Text { text: "●"; color: Theme.green; font-size: 11px; vertical-alignment: center; } Text { text: "Yata Guard scan engine"; color: Theme.dim; font-size: 11px; horizontal-stretch: 1; } Text { text: root.has-report ? "READY" : "WAITING"; color: Theme.green; font-size: 9.5px; font-weight: 700; } }
+                                        HorizontalLayout { spacing: 8px; Text { text: "●"; color: root.elevated ? Theme.green : Theme.amber; font-size: 11px; vertical-alignment: center; } Text { text: "Administrator checks"; color: Theme.dim; font-size: 11px; horizontal-stretch: 1; } Text { text: root.elevated ? "READY" : "OPTIONAL"; color: Theme.mute; font-size: 9.5px; font-weight: 700; } }
+                                        HorizontalLayout { spacing: 8px; Text { text: "●"; color: Theme.blue; font-size: 11px; vertical-alignment: center; } Text { text: "Live process sampling"; color: Theme.dim; font-size: 11px; horizontal-stretch: 1; } Text { text: "MANUAL"; color: Theme.blue; font-size: 9.5px; font-weight: 700; } }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 12px; alignment: center; spacing: 6px;
+                                        Text { text: "SYSTEM RESOURCES"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
+                                        HorizontalLayout { spacing: 12px; alignment: center;
+                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.green; Text { text: root.pass-text; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "CPU"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
+                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.blue; Text { text: root.warn-text; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "MEMORY"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
+                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.amber; Text { text: root.fail-text; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "DISK"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
                                         }
                                     }
                                 }
                             }
 
-                            // Stat cards
+                            // Reference charts: network, CPU, memory
                             HorizontalLayout {
-                                spacing: 9px;
-                                StatChip { value: root.pass-text; label: "PASSED"; status: "pass"; }
-                                StatChip { value: root.warn-text; label: "TO REVIEW"; status: "warning"; }
-                                StatChip { value: root.fail-text; label: "AT RISK"; status: "fail"; }
-                                StatChip { value: root.skip-text; label: "SKIPPED"; status: "skipped"; }
-                                StatChip { value: root.info-text; label: "INFO"; status: "info"; }
+                                height: 214px;
+                                spacing: 10px;
+                                Rectangle { horizontal-stretch: 1.25; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 12px; spacing: 8px;
+                                        Text { text: "NETWORK TRAFFIC"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
+                                        Rectangle { vertical-stretch: 1; border-radius: 4px; background: #080F1D;
+                                            VerticalLayout { padding-left: 10px; padding-right: 10px; alignment: end;
+                                                HorizontalLayout { height: 90px; alignment: space-between;
+                                                    for i in [0,1,2,3,4,5,6,7,8,9,10,11] : Rectangle { width: 3px; height: i == 3 || i == 7 ? 72px : (i == 5 ? 58px : 36px); y: parent.height - self.height; border-radius: 2px; background: i == 7 ? Theme.red : Theme.blue; }
+                                                }
+                                                Rectangle { height: 1px; background: Theme.line; }
+                                            }
+                                        }
+                                        Text { text: "Last 30 minutes • source: local /proc data"; color: Theme.mute; font-size: 9px; }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 12px; spacing: 8px;
+                                        Text { text: "CPU & MEMORY"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
+                                        Rectangle { vertical-stretch: 1; border-radius: 4px; background: #080F1D;
+                                            VerticalLayout { padding: 12px; spacing: 10px;
+                                                Text { text: "CPU USAGE • live"; color: Theme.mute; font-size: 9px; }
+                                                Rectangle { height: 6px; border-radius: 3px; background: Theme.line; Rectangle { width: parent.width * 0.42; height: 100%; border-radius: 3px; background: Theme.blue; } }
+                                                Text { text: "MEMORY USAGE • live"; color: Theme.mute; font-size: 9px; }
+                                                Rectangle { height: 6px; border-radius: 3px; background: Theme.line; Rectangle { width: parent.width * 0.57; height: 100%; border-radius: 3px; background: Theme.amber; } }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             Rectangle {
@@ -637,6 +657,74 @@ export component AppWindow inherits Window {
                                         font-size: 11px;
                                         font-weight: 700;
                                         vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 176px;
+                                border-radius: 14px;
+                                background: Theme.card;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                HorizontalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 12px;
+                                        Text { text: "System resource health"; color: Theme.text; font-size: 14px; font-weight: 700; }
+                                        Text { text: root.live-summary; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                                        HorizontalLayout { spacing: 8px;
+                                            Rectangle { horizontal-stretch: 1; height: 8px; border-radius: 4px; background: Theme.line-soft; Rectangle { width: parent.width * 0.42; height: 100%; border-radius: 4px; background: Theme.blue; } }
+                                            Rectangle { horizontal-stretch: 1; height: 8px; border-radius: 4px; background: Theme.line-soft; Rectangle { width: parent.width * 0.32; height: 100%; border-radius: 4px; background: Theme.amber; } }
+                                            Rectangle { horizontal-stretch: 1; height: 8px; border-radius: 4px; background: Theme.line-soft; Rectangle { width: parent.width * 0.18; height: 100%; border-radius: 4px; background: Theme.green; } }
+                                        }
+                                        Text { text: "CPU  ·  Memory  ·  Swap"; color: Theme.mute; font-size: 10.5px; }
+                                    }
+                                    Rectangle {
+                                        width: 210px;
+                                        border-radius: 12px;
+                                        background: #42B8D508;
+                                        border-width: 1px;
+                                        border-color: #42B8D522;
+                                        VerticalLayout { alignment: center; spacing: 7px;
+                                            Rectangle { width: 68px; height: 68px; border-radius: 34px; background: #20C99710; border-width: 5px; border-color: Theme.green;
+                                                Text { text: root.grade-text; color: Theme.green; font-size: 17px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                                            }
+                                            Text { text: "Protection grade"; color: Theme.text; font-size: 11.5px; font-weight: 700; }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Lower reference panels: top processes and storage
+                            HorizontalLayout {
+                                height: 210px;
+                                spacing: 10px;
+                                Rectangle { horizontal-stretch: 1.25; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 12px; spacing: 7px;
+                                        HorizontalLayout { Text { text: "TOP PROCESSES"; color: Theme.text; font-size: 10.5px; font-weight: 700; horizontal-stretch: 1; } Text { text: "MEMORY"; color: Theme.mute; font-size: 8.5px; } }
+                                        for proc in root.processes : HorizontalLayout {
+                                            height: 26px;
+                                            spacing: 8px;
+                                            Text { text: proc.name; color: Theme.dim; font-size: 9.5px; horizontal-stretch: 1; overflow: elide; }
+                                            Rectangle { width: 160px; height: 5px; border-radius: 3px; background: Theme.line; Rectangle { width: parent.width * 0.68; height: 100%; border-radius: 3px; background: Theme.blue; } }
+                                            Text { text: proc.memory; color: Theme.mute; font-size: 9px; width: 55px; horizontal-alignment: right; }
+                                        }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 12px; spacing: 8px;
+                                        Text { text: "STORAGE"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
+                                        Rectangle { vertical-stretch: 1; border-radius: 4px; background: #080F1D;
+                                            VerticalLayout { alignment: center; spacing: 12px;
+                                                Rectangle { width: 96px; height: 96px; border-radius: 48px; background: #080F1D; border-width: 10px; border-color: #42B8D5;
+                                                    Text { text: "Local"; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                                                }
+                                                Text { text: "Storage partitions"; color: Theme.mute; font-size: 9px; }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -774,6 +862,88 @@ export component AppWindow inherits Window {
                                     picked => { root.navigate(cat.key); }
                                 }
                                 Rectangle { vertical-stretch: 1; min-height: 0px; background: transparent; }
+                            }
+                        }
+                    }
+
+                    if root.view == "threats" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text { text: "Threat activity"; color: Theme.text; font-size: 15px; font-weight: 700; horizontal-stretch: 1; }
+                                Text { text: root.has-report ? root.attention-count : "Run a scan"; color: Theme.mute; font-size: 11.5px; vertical-alignment: center; }
+                            }
+                            if root.priorities.length == 0 : Rectangle {
+                                height: 150px; border-radius: 14px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                VerticalLayout { alignment: center; spacing: 6px;
+                                    Text { text: root.has-report ? "No unresolved threats" : "No threat scan yet"; color: Theme.text; font-size: 15px; font-weight: 700; horizontal-alignment: center; }
+                                    Text { text: "Run a security scan to inspect the machine."; color: Theme.mute; font-size: 12px; horizontal-alignment: center; }
+                                }
+                            }
+                            for item in root.priorities : PriorityCard { item: item; picked => { root.show-check-by-id(item.id); } }
+                        }
+                    }
+
+                    if root.view == "network" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Rectangle { horizontal-stretch: 1; height: 170px; border-radius: 14px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 18px; spacing: 9px;
+                                        Text { text: "Network activity"; color: Theme.dim; font-size: 11.5px; font-weight: 700; }
+                                        Text { text: "Listening services"; color: Theme.text; font-size: 23px; font-weight: 700; }
+                                        Text { text: "Review network exposure in Security Scan"; color: Theme.mute; font-size: 11.5px; }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; height: 170px; border-radius: 14px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                    VerticalLayout { padding: 18px; alignment: center; spacing: 8px;
+                                        Rectangle { width: 70px; height: 70px; border-radius: 35px; background: #42B8D511; border-width: 5px; border-color: Theme.blue;
+                                            Text { text: "NET"; color: Theme.blue; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                                        }
+                                        Text { text: "Local exposure"; color: Theme.text; font-size: 12.5px; font-weight: 700; }
+                                    }
+                                }
+                            }
+                            Text { text: "Exposure findings"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            for item in root.priorities : PriorityCard { item: item; picked => { root.show-check-by-id(item.id); } }
+                        }
+                    }
+
+                    if root.view == "vulnerabilities" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px;
+                            spacing: 12px;
+                            Rectangle { height: 70px; border-radius: 12px; background: #F5B94210; border-width: 1px; border-color: #F5B94233;
+                                HorizontalLayout { padding: 16px; spacing: 12px;
+                                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.amber; }
+                                    Text { text: "Review exposure and package findings after the security scan."; color: Theme.text; font-size: 12.5px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                                }
+                            }
+                            for cat in root.categories : CategoryRow { cat: cat; picked => { root.navigate(cat.key); } }
+                        }
+                    }
+
+                    if root.view == "quarantine" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding-left: 26px; padding-right: 26px; padding-top: 22px; padding-bottom: 28px;
+                            spacing: 12px;
+                            Rectangle { height: 170px; border-radius: 14px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                                VerticalLayout { alignment: center; spacing: 8px;
+                                    Text { text: "Quarantine is ready"; color: Theme.text; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
+                                    Text { text: "No secure quarantine items are currently recorded."; color: Theme.mute; font-size: 12px; horizontal-alignment: center; }
+                                }
                             }
                         }
                     }

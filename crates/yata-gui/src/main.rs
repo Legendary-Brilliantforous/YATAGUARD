@@ -564,9 +564,37 @@ fn refresh_page(ui: &AppWindow, state: &State) {
     let scanning = state.scanning();
     let (title, subtitle, view, active_category) = if state.view == "tasks" {
         (
-            "Task Manager".to_string(),
-            "Lightweight live view of CPU, memory and processes".to_string(),
+            "Applications".to_string(),
+            "Running applications, process health and resource use".to_string(),
             "tasks",
+            "",
+        )
+    } else if state.view == "threats" {
+        (
+            "Threats".to_string(),
+            "Recent suspicious findings and unresolved detections".to_string(),
+            "threats",
+            "",
+        )
+    } else if state.view == "network" {
+        (
+            "Network Security".to_string(),
+            "Local services, listeners and network exposure".to_string(),
+            "network",
+            "",
+        )
+    } else if state.view == "vulnerabilities" {
+        (
+            "Vulnerabilities".to_string(),
+            "Exposure, package and configuration findings".to_string(),
+            "vulnerabilities",
+            "",
+        )
+    } else if state.view == "quarantine" {
+        (
+            "Quarantine".to_string(),
+            "Isolated suspicious files and recovery controls".to_string(),
+            "quarantine",
             "",
         )
     } else if state.view == "startup" {
@@ -1238,6 +1266,26 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.category = None;
                         state.resource_items = scan_settings();
                     }
+                    "threats" => {
+                        state.overview = false;
+                        state.view = "threats".to_string();
+                        state.category = None;
+                    }
+                    "network" => {
+                        state.overview = false;
+                        state.view = "network".to_string();
+                        state.category = None;
+                    }
+                    "vulnerabilities" | "vulnerability" => {
+                        state.overview = false;
+                        state.view = "vulnerabilities".to_string();
+                        state.category = Some(Category::Updates);
+                    }
+                    "quarantine" => {
+                        state.overview = false;
+                        state.view = "quarantine".to_string();
+                        state.category = None;
+                    }
                     other => {
                         state.overview = false;
                         state.view = "checks".to_string();
@@ -1424,6 +1472,26 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.view = "settings".to_string();
                     state.category = None;
                     state.resource_items = scan_settings();
+                }
+                "threats" => {
+                    state.overview = false;
+                    state.view = "threats".to_string();
+                    state.category = None;
+                }
+                "network" => {
+                    state.overview = false;
+                    state.view = "network".to_string();
+                    state.category = None;
+                }
+                "vulnerabilities" => {
+                    state.overview = false;
+                    state.view = "vulnerabilities".to_string();
+                    state.category = Some(Category::Updates);
+                }
+                "quarantine" => {
+                    state.overview = false;
+                    state.view = "quarantine".to_string();
+                    state.category = None;
                 }
                 other => {
                     if let Some(category) = parse_category_key(other) {
