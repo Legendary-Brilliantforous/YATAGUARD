@@ -43,6 +43,19 @@ struct State {
     live_summary: String,
     system_update_summary: String,
     prev_cpu_ticks: HashMap<i32, u64>,
+    cpu_history: Vec<u8>,
+    memory_history: Vec<u8>,
+    network_history: Vec<u8>,
+    cpu_percent: u8,
+    memory_percent: u8,
+    swap_percent: u8,
+    disk_percent: u8,
+    disk_used_gib: u64,
+    disk_total_gib: u64,
+    network_sent_bps: u64,
+    network_recv_bps: u64,
+    prev_network_recv: u64,
+    prev_network_sent: u64,
 }
 
 impl State {
@@ -67,6 +80,19 @@ impl State {
             live_summary: "Refreshing live resources…".to_string(),
             system_update_summary: "Checking package updates…".to_string(),
             prev_cpu_ticks: HashMap::new(),
+            cpu_history: vec![0; 32],
+            memory_history: vec![0; 32],
+            network_history: vec![0; 32],
+            cpu_percent: 0,
+            memory_percent: 0,
+            swap_percent: 0,
+            disk_percent: 0,
+            disk_used_gib: 0,
+            disk_total_gib: 0,
+            network_sent_bps: 0,
+            network_recv_bps: 0,
+            prev_network_recv: 0,
+            prev_network_sent: 0,
         }
     }
 
@@ -137,6 +163,124 @@ fn plural(count: usize, one: &str, many: &str) -> String {
         format!("{count} {one}")
     } else {
         format!("{count} {many}")
+    }
+}
+
+fn cpu_percent_from_load() -> u8 {
+    let cores = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(1) as f64;
+    let load = fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|text| {
+            text.split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(0.0);
+    ((load / cores * 100.0).clamp(0.0, 100.0)).round() as u8
+}
+
+fn disk_usage() -> (u64, u64, u8) {
+    let Ok(out) = std::process::Command::new("df")
+        .args(["-Pk", "-"])
+        .arg("/")
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return (0, 0, 0);
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut line = text.lines().nth(1);
+    if line.is_none() {
+        line = text
+            .lines()
+            .find(|l| l.starts_with("/") || l.contains("overlay"));
+    }
+    let Some(line) = line else {
+        return (0, 0, 0);
+    };
+    let fields: Vec<_> = line.split_whitespace().collect();
+    if fields.len() < 5 {
+        return (0, 0, 0);
+    }
+    let total = fields
+        .get(1)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        / 1024
+        / 1024;
+    let used = fields
+        .get(2)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        / 1024
+        / 1024;
+    let pct = fields
+        .get(4)
+        .and_then(|v| v.trim_end_matches('%').parse::<u8>().ok())
+        .unwrap_or(0);
+    (used, total, pct)
+}
+
+fn network_bytes() -> (u64, u64) {
+    let Ok(text) = fs::read_to_string("/proc/net/dev") else {
+        return (0, 0);
+    };
+    let mut recv = 0u64;
+    let mut sent = 0u64;
+    for line in text.lines().skip(2) {
+        let Some((iface, values)) = line.split_once(':') else {
+            continue;
+        };
+        if iface.trim() == "lo" {
+            continue;
+        }
+        let fields: Vec<_> = values.split_whitespace().collect();
+        recv = recv.saturating_add(
+            fields
+                .first()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0),
+        );
+        sent = sent.saturating_add(
+            fields
+                .get(8)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0),
+        );
+    }
+    (recv, sent)
+}
+
+fn history_path(values: &[u8], width: f32, height: f32) -> String {
+    if values.is_empty() {
+        return String::new();
+    }
+    let step = if values.len() > 1 {
+        width / (values.len() - 1) as f32
+    } else {
+        width
+    };
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let x = i as f32 * step;
+            let y = height - ((*value as f32 / 100.0).clamp(0.0, 1.0) * height);
+            format!("{} {:.1} {:.1}", if i == 0 { "M" } else { "L" }, x, y)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn format_bytes_per_sec(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB/s", bytes as f64 / 1024.0 / 1024.0)
+    } else if bytes >= 1024 {
+        format!("{:.1} KB/s", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B/s")
     }
 }
 
@@ -853,13 +997,47 @@ fn refresh_live(ui: &AppWindow, state: &mut State) {
     let used = total.saturating_sub(avail);
     let mem_pct = total.checked_div(100).map_or(0, |_| {
         used.saturating_mul(100).checked_div(total).unwrap_or(0)
-    });
+    }) as u8;
+    let cpu_pct = cpu_percent_from_load();
+    let swap_pct = if total == 0 {
+        0
+    } else {
+        (swap_used.saturating_mul(100) / 1024).clamp(0, 100) as u8
+    };
+    let (disk_used, disk_total, disk_pct) = disk_usage();
+    let (recv_total, sent_total) = network_bytes();
     let load = fs::read_to_string("/proc/loadavg")
         .ok()
         .and_then(|text| text.split_whitespace().next().map(str::to_string))
         .unwrap_or_else(|| "0.00".to_string());
     processes.sort_by(|a, b| b.memory.cmp(&a.memory));
     state.processes = processes;
+    state.cpu_percent = cpu_pct;
+    state.memory_percent = mem_pct;
+    state.swap_percent = swap_pct;
+    state.disk_percent = disk_pct;
+    state.disk_used_gib = disk_used;
+    state.disk_total_gib = disk_total;
+    state.cpu_history.push(cpu_pct);
+    state.memory_history.push(mem_pct);
+    let recv_delta = recv_total.saturating_sub(state.prev_network_recv);
+    let sent_delta = sent_total.saturating_sub(state.prev_network_sent);
+    state.prev_network_recv = recv_total;
+    state.prev_network_sent = sent_total;
+    state.network_recv_bps = recv_delta;
+    state.network_sent_bps = sent_delta;
+    let network_value =
+        ((recv_delta as f64 / (1024.0 * 1024.0)).clamp(0.0, 10.0) * 10.0).round() as u8;
+    state.network_history.push(network_value);
+    if state.cpu_history.len() > 32 {
+        state.cpu_history.remove(0);
+    }
+    if state.memory_history.len() > 32 {
+        state.memory_history.remove(0);
+    }
+    if state.network_history.len() > 32 {
+        state.network_history.remove(0);
+    }
     state.live_summary = format!(
         "Load {load} · Memory {mem_pct}% · {count} processes · Swap {} MiB",
         swap_used / 1024
@@ -914,6 +1092,22 @@ fn refresh_all(ui: &AppWindow, state: &State) {
     ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
     ui.set_live_summary(state.live_summary.clone().into());
     ui.set_system_update_summary(state.system_update_summary.clone().into());
+    ui.set_cpu_percent(state.cpu_percent as i32);
+    ui.set_memory_percent(state.memory_percent as i32);
+    ui.set_disk_percent(state.disk_percent as i32);
+    ui.set_swap_percent(state.swap_percent as i32);
+    ui.set_cpu_chart_path(history_path(&state.cpu_history, 420.0, 80.0).into());
+    ui.set_memory_chart_path(history_path(&state.memory_history, 420.0, 80.0).into());
+    ui.set_network_chart_path(history_path(&state.network_history, 420.0, 80.0).into());
+    ui.set_network_recv(format_bytes_per_sec(state.network_recv_bps).into());
+    ui.set_network_sent(format_bytes_per_sec(state.network_sent_bps).into());
+    ui.set_disk_detail(
+        format!(
+            "{} GiB used / {} GiB",
+            state.disk_used_gib, state.disk_total_gib
+        )
+        .into(),
+    );
 
     ui.set_categories(ModelRc::new(VecModel::from(category_items(
         state.report.as_ref(),

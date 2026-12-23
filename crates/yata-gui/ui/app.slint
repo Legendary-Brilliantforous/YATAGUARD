@@ -171,6 +171,16 @@ export component AppWindow inherits Window {
     in-out property <[ResourceItem]> resource-items: [];
     in-out property <string> live-summary: "CPU 0% · Memory 0% · 0 processes";
     in-out property <string> system-update-summary: "Checking package updates…";
+    in-out property <int> cpu-percent: 0;
+    in-out property <int> memory-percent: 0;
+    in-out property <int> disk-percent: 0;
+    in-out property <int> swap-percent: 0;
+    in-out property <string> cpu-chart-path: "";
+    in-out property <string> memory-chart-path: "";
+    in-out property <string> network-chart-path: "";
+    in-out property <string> network-recv: "0 B/s";
+    in-out property <string> network-sent: "0 B/s";
+    in-out property <string> disk-detail: "No disk data";
 
     in-out property <string> sel-id: "";
     in-out property <string> sel-title: "";
@@ -591,9 +601,9 @@ export component AppWindow inherits Window {
                                     VerticalLayout { padding: 12px; alignment: center; spacing: 6px;
                                         Text { text: "SYSTEM RESOURCES"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
                                         HorizontalLayout { spacing: 12px; alignment: center;
-                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.green; Text { text: root.pass-text; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "CPU"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
-                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.blue; Text { text: root.warn-text; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "MEMORY"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
-                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.amber; Text { text: root.fail-text; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "DISK"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
+                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.green; Text { text: root.cpu-percent + "%"; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "CPU"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
+                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.blue; Text { text: root.memory-percent + "%"; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "MEMORY"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
+                                            VerticalLayout { spacing: 3px; Rectangle { width: 46px; height: 46px; border-radius: 23px; border-width: 4px; border-color: Theme.amber; Text { text: root.disk-percent + "%"; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; } } Text { text: "DISK"; color: Theme.mute; font-size: 8.5px; horizontal-alignment: center; } }
                                         }
                                     }
                                 }
@@ -607,25 +617,29 @@ export component AppWindow inherits Window {
                                     VerticalLayout { padding: 12px; spacing: 8px;
                                         Text { text: "NETWORK TRAFFIC"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
                                         Rectangle { vertical-stretch: 1; border-radius: 4px; background: #080F1D;
-                                            VerticalLayout { padding-left: 10px; padding-right: 10px; alignment: end;
-                                                HorizontalLayout { height: 90px; alignment: space-between;
-                                                    for i in [0,1,2,3,4,5,6,7,8,9,10,11] : Rectangle { width: 3px; height: i == 3 || i == 7 ? 72px : (i == 5 ? 58px : 36px); y: parent.height - self.height; border-radius: 2px; background: i == 7 ? Theme.red : Theme.blue; }
-                                                }
-                                                Rectangle { height: 1px; background: Theme.line; }
+                                            Path {
+                                                x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+                                                viewbox-x: 0; viewbox-y: 0; viewbox-width: 420; viewbox-height: 80;
+                                                commands: root.network-chart-path;
+                                                stroke: Theme.blue; stroke-width: 2px; stroke-line-cap: round; fill: transparent;
                                             }
                                         }
-                                        Text { text: "Last 30 minutes • source: local /proc data"; color: Theme.mute; font-size: 9px; }
+                                        HorizontalLayout { Text { text: "Receive " + root.network-recv; color: Theme.blue; font-size: 9px; horizontal-stretch: 1; } Text { text: "Send " + root.network-sent; color: Theme.amber; font-size: 9px; } }
                                     }
                                 }
                                 Rectangle { horizontal-stretch: 1; border-radius: 8px; background: Theme.card; border-width: 1px; border-color: Theme.line;
                                     VerticalLayout { padding: 12px; spacing: 8px;
                                         Text { text: "CPU & MEMORY"; color: Theme.text; font-size: 10.5px; font-weight: 700; }
                                         Rectangle { vertical-stretch: 1; border-radius: 4px; background: #080F1D;
-                                            VerticalLayout { padding: 12px; spacing: 10px;
-                                                Text { text: "CPU USAGE • live"; color: Theme.mute; font-size: 9px; }
-                                                Rectangle { height: 6px; border-radius: 3px; background: Theme.line; Rectangle { width: parent.width * 0.42; height: 100%; border-radius: 3px; background: Theme.blue; } }
-                                                Text { text: "MEMORY USAGE • live"; color: Theme.mute; font-size: 9px; }
-                                                Rectangle { height: 6px; border-radius: 3px; background: Theme.line; Rectangle { width: parent.width * 0.57; height: 100%; border-radius: 3px; background: Theme.amber; } }
+                                            HorizontalLayout { padding: 8px; spacing: 8px;
+                                                VerticalLayout { horizontal-stretch: 1; spacing: 5px;
+                                                    Text { text: "CPU " + root.cpu-percent + "%"; color: Theme.blue; font-size: 9px; }
+                                                    Path { width: 100%; vertical-stretch: 1; viewbox-x: 0; viewbox-y: 0; viewbox-width: 420; viewbox-height: 80; commands: root.cpu-chart-path; stroke: Theme.blue; stroke-width: 2px; stroke-line-cap: round; fill: transparent; }
+                                                }
+                                                VerticalLayout { horizontal-stretch: 1; spacing: 5px;
+                                                    Text { text: "MEMORY " + root.memory-percent + "%"; color: Theme.amber; font-size: 9px; }
+                                                    Path { width: 100%; vertical-stretch: 1; viewbox-x: 0; viewbox-y: 0; viewbox-width: 420; viewbox-height: 80; commands: root.memory-chart-path; stroke: Theme.amber; stroke-width: 2px; stroke-line-cap: round; fill: transparent; }
+                                                }
                                             }
                                         }
                                     }
@@ -720,9 +734,9 @@ export component AppWindow inherits Window {
                                         Rectangle { vertical-stretch: 1; border-radius: 4px; background: #080F1D;
                                             VerticalLayout { alignment: center; spacing: 12px;
                                                 Rectangle { width: 96px; height: 96px; border-radius: 48px; background: #080F1D; border-width: 10px; border-color: #42B8D5;
-                                                    Text { text: "Local"; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                                                    Text { text: root.disk-percent + "%"; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
                                                 }
-                                                Text { text: "Storage partitions"; color: Theme.mute; font-size: 9px; }
+                                                Text { text: root.disk-detail; color: Theme.mute; font-size: 9px; }
                                             }
                                         }
                                     }
