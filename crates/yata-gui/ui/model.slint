@@ -39,6 +39,8 @@ export struct PriorityItem {
     summary: string,
     status: string,
     severity: string,
+    category: string,
+    category-key: string,
     remediation: string,
 }
 
@@ -49,6 +51,8 @@ export struct ProcessItem {
     cpu: string,
     memory: string,
     status: string,
+    mem-share: int,
+    rank: string,
 }
 
 export struct StartupItem {
@@ -70,4 +74,27 @@ export struct ResourceItem {
     value: string,
     detail: string,
     tone: string,
+}
+
+export struct ConnectionItem {
+    key: int,
+    proto: string,
+    local: string,
+    remote: string,
+    state: string,
+    process: string,
+    selected: bool,
+}
+
+export struct ProtectionItem {
+    id: string,
+    title: string,
+    group: string,
+    description: string,
+    impact: string,
+    state: string,
+    state-label: string,
+    tone: string,
+    enabled: bool,
+    locked: bool,
 }

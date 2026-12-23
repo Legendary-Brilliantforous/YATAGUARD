@@ -8,12 +8,12 @@
 slint::include_modules!();
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ModelRc, SharedString, VecModel};
 use yata_core::model::{Category, CheckMeta, CheckReport, Detail, Grade, ScanReport, Status};
@@ -22,6 +22,11 @@ use yata_core::{all_checks, run_scan, HostInfo, ScanContext, VERSION};
 const MAX_DETAILS: usize = 80;
 const COMMAND_TIMEOUT_SECS: u64 = 5;
 const OVERALL_TIMEOUT_SECS: u64 = 120;
+const HISTORY_LEN: usize = 30;
+
+/// Set once the user explicitly uses our maximize/restore control so the
+/// startup restore watch never fights a deliberate choice.
+static USER_WINDOW_ACTION: AtomicBool = AtomicBool::new(false);
 
 struct State {
     metas: Vec<&'static CheckMeta>,
@@ -40,22 +45,49 @@ struct State {
     startup_items: Vec<StartupItem>,
     update_items: Vec<UpdateItem>,
     resource_items: Vec<ResourceItem>,
+    settings_items: Vec<ResourceItem>,
+    protection_filter: String,
+    connections: Vec<ConnectionItem>,
+    connection_filter: String,
+    connection_selected: Option<usize>,
+    network_ticks: u32,
     live_summary: String,
     system_update_summary: String,
     prev_cpu_ticks: HashMap<i32, u64>,
     cpu_history: Vec<u8>,
     memory_history: Vec<u8>,
-    network_history: Vec<u8>,
+    network_in_history: Vec<u64>,
+    network_out_history: Vec<u64>,
+    disk_read_history: Vec<u64>,
+    disk_write_history: Vec<u64>,
     cpu_percent: u8,
     memory_percent: u8,
     swap_percent: u8,
     disk_percent: u8,
     disk_used_gib: u64,
     disk_total_gib: u64,
-    network_sent_bps: u64,
     network_recv_bps: u64,
+    network_sent_bps: u64,
+    disk_read_bps: u64,
+    disk_write_bps: u64,
     prev_network_recv: u64,
     prev_network_sent: u64,
+    prev_disk_read: u64,
+    prev_disk_write: u64,
+    prev_cpu_stat: (u64, u64),
+    prev_sample: Option<Instant>,
+    host_uptime: String,
+    cpu_freq: String,
+    cpu_cores: String,
+    mem_used_text: String,
+    mem_total_text: String,
+    mem_free_text: String,
+    disk_used_text: String,
+    disk_total_text: String,
+    disk_free_text: String,
+    swap_text: String,
+    network_recv_total_text: String,
+    network_sent_total_text: String,
 }
 
 impl State {
@@ -77,12 +109,21 @@ impl State {
             startup_items: Vec::new(),
             update_items: Vec::new(),
             resource_items: Vec::new(),
+            settings_items: Vec::new(),
+            protection_filter: String::new(),
+            connections: Vec::new(),
+            connection_filter: String::new(),
+            connection_selected: None,
+            network_ticks: 0,
             live_summary: "Refreshing live resources…".to_string(),
             system_update_summary: "Checking package updates…".to_string(),
             prev_cpu_ticks: HashMap::new(),
-            cpu_history: vec![0; 32],
-            memory_history: vec![0; 32],
-            network_history: vec![0; 32],
+            cpu_history: Vec::new(),
+            memory_history: Vec::new(),
+            network_in_history: Vec::new(),
+            network_out_history: Vec::new(),
+            disk_read_history: Vec::new(),
+            disk_write_history: Vec::new(),
             cpu_percent: 0,
             memory_percent: 0,
             swap_percent: 0,
@@ -91,8 +132,26 @@ impl State {
             disk_total_gib: 0,
             network_sent_bps: 0,
             network_recv_bps: 0,
-            prev_network_recv: 0,
-            prev_network_sent: 0,
+            disk_read_bps: 0,
+            disk_write_bps: 0,
+            prev_network_recv: network_bytes().0,
+            prev_network_sent: network_bytes().1,
+            prev_disk_read: diskstats_totals().0,
+            prev_disk_write: diskstats_totals().1,
+            prev_cpu_stat: read_cpu_times(),
+            prev_sample: Some(Instant::now()),
+            host_uptime: uptime_text(),
+            cpu_freq: cpu_info().0,
+            cpu_cores: cpu_info().1,
+            mem_used_text: "–".to_string(),
+            mem_total_text: "–".to_string(),
+            mem_free_text: "–".to_string(),
+            disk_used_text: "–".to_string(),
+            disk_total_text: "–".to_string(),
+            disk_free_text: "–".to_string(),
+            swap_text: "–".to_string(),
+            network_recv_total_text: "0 B".to_string(),
+            network_sent_total_text: "0 B".to_string(),
         }
     }
 
@@ -152,10 +211,18 @@ fn parse_category_key(key: &str) -> Option<Category> {
 
 fn format_duration(ms: u64) -> String {
     if ms >= 1000 {
-        format!("{:.2} s", ms as f64 / 1000.0)
+        format!("{:.1} s", ms as f64 / 1000.0)
     } else {
         format!("{ms} ms")
     }
+}
+
+fn short_timestamp(timestamp: &str) -> String {
+    let Some((_, time)) = timestamp.split_once('T') else {
+        return timestamp.to_string();
+    };
+    let hhmm = time.get(0..5).unwrap_or(time);
+    format!("{hhmm} UTC")
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -183,21 +250,14 @@ fn cpu_percent_from_load() -> u8 {
 
 fn disk_usage() -> (u64, u64, u8) {
     let Ok(out) = std::process::Command::new("df")
-        .args(["-Pk", "-"])
-        .arg("/")
+        .args(["-Pk", "/"])
         .env("LC_ALL", "C")
         .output()
     else {
         return (0, 0, 0);
     };
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut line = text.lines().nth(1);
-    if line.is_none() {
-        line = text
-            .lines()
-            .find(|l| l.starts_with("/") || l.contains("overlay"));
-    }
-    let Some(line) = line else {
+    let Some(line) = text.lines().nth(1) else {
         return (0, 0, 0);
     };
     let fields: Vec<_> = line.split_whitespace().collect();
@@ -253,25 +313,119 @@ fn network_bytes() -> (u64, u64) {
     (recv, sent)
 }
 
-fn history_path(values: &[u8], width: f32, height: f32) -> String {
-    if values.is_empty() {
-        return String::new();
-    }
-    let step = if values.len() > 1 {
-        width / (values.len() - 1) as f32
-    } else {
-        width
+fn read_cpu_times() -> (u64, u64) {
+    let Ok(text) = fs::read_to_string("/proc/stat") else {
+        return (0, 0);
     };
-    values
-        .iter()
-        .enumerate()
-        .map(|(i, value)| {
-            let x = i as f32 * step;
-            let y = height - ((*value as f32 / 100.0).clamp(0.0, 1.0) * height);
-            format!("{} {:.1} {:.1}", if i == 0 { "M" } else { "L" }, x, y)
+    let Some(line) = text.lines().next() else {
+        return (0, 0);
+    };
+    if !line.starts_with("cpu ") {
+        return (0, 0);
+    }
+    let values: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|v| v.parse::<u64>().ok())
+        .collect();
+    if values.len() < 4 {
+        return (0, 0);
+    }
+    let idle = values[3].saturating_add(values.get(4).copied().unwrap_or(0));
+    let total: u64 = values.iter().sum();
+    (total, idle)
+}
+
+fn diskstats_totals() -> (u64, u64) {
+    let Ok(text) = fs::read_to_string("/proc/diskstats") else {
+        return (0, 0);
+    };
+    let mut read_bytes = 0u64;
+    let mut write_bytes = 0u64;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 10 {
+            continue;
+        }
+        let name = fields[2];
+        let whole_sd = (name.starts_with("sd")
+            || name.starts_with("vd")
+            || name.starts_with("hd")
+            || name.starts_with("xvd"))
+            && name.len() == 3
+            && name.chars().nth(2).is_some_and(|c| c.is_ascii_alphabetic());
+        let whole_nvme =
+            name.starts_with("nvme") && name.matches('n').count() == 2 && !name.contains('p');
+        let whole_mmc = name.starts_with("mmcblk")
+            && name[6..].chars().all(|c| c.is_ascii_digit())
+            && !name.is_empty();
+        if !(whole_sd || whole_nvme || whole_mmc) {
+            continue;
+        }
+        let sectors_read = fields[5].parse::<u64>().unwrap_or(0);
+        let sectors_written = fields[9].parse::<u64>().unwrap_or(0);
+        read_bytes = read_bytes.saturating_add(sectors_read.saturating_mul(512));
+        write_bytes = write_bytes.saturating_add(sectors_written.saturating_mul(512));
+    }
+    (read_bytes, write_bytes)
+}
+
+fn uptime_text() -> String {
+    let secs = fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| {
+            s.split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .unwrap_or(0);
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn cpu_info() -> (String, String) {
+    let Ok(text) = fs::read_to_string("/proc/cpuinfo") else {
+        return ("–".to_string(), "–".to_string());
+    };
+    let mut freq: Option<String> = None;
+    let mut count = 0u32;
+    for line in text.lines() {
+        if line.starts_with("processor") {
+            count += 1;
+        }
+        if freq.is_none() {
+            if let Some((key, value)) = line.split_once(':') {
+                if key.trim() == "cpu MHz" {
+                    if let Ok(mhz) = value.trim().parse::<f64>() {
+                        freq = Some(if mhz >= 1000.0 {
+                            format!("{:.1} GHz", mhz / 1000.0)
+                        } else {
+                            format!("{mhz:.0} MHz")
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(count.max(1));
+    (
+        freq.unwrap_or_else(|| "–".to_string()),
+        format!("{cores} vCPU"),
+    )
+}
+
+fn format_gib(kib: u64) -> String {
+    format!("{:.1} GiB", kib as f64 / 1024.0 / 1024.0)
 }
 
 fn format_bytes_per_sec(bytes: u64) -> String {
@@ -284,7 +438,114 @@ fn format_bytes_per_sec(bytes: u64) -> String {
     }
 }
 
-fn meminfo() -> (u64, u64, u64) {
+fn format_bytes_total(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} GiB", bytes as f64 / 1024.0 / 1024.0 / 1024.0)
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / 1024.0 / 1024.0)
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn nice_ceil(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 1.0;
+    }
+    let exp = value.log10().floor();
+    let base = 10f64.powf(exp);
+    let n = value / base;
+    let step = if n <= 1.0 {
+        1.0
+    } else if n <= 2.0 {
+        2.0
+    } else if n <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    step * base
+}
+
+fn series_paths(values: &[f64], max: f64, width: f32, height: f32) -> (String, String) {
+    if values.len() < 2 {
+        return (String::new(), String::new());
+    }
+    let max = if max > 0.0 { max } else { 1.0 };
+    let n = values.len();
+    let step = width / (n - 1) as f32;
+    let top = 4.0f32;
+    let bottom = 4.0f32;
+    let plot = height - top - bottom;
+    let mut line = String::new();
+    let mut coords = Vec::with_capacity(n);
+    for (i, value) in values.iter().enumerate() {
+        let x = i as f32 * step;
+        let y = top + (1.0 - (*value / max).clamp(0.0, 1.0) as f32) * plot;
+        coords.push((x, y));
+        line.push_str(&format!(
+            "{}{:.1} {:.1} ",
+            if i == 0 { "M" } else { "L" },
+            x,
+            y
+        ));
+    }
+    let first = coords[0];
+    let last = coords[n - 1];
+    let area = format!(
+        "{}L {:.1} {:.1} L {:.1} {:.1} Z",
+        line, last.0, height, first.0, height
+    );
+    (line.trim_end().to_string(), area)
+}
+
+fn gauge_arc(pct: u8, cx: f32, cy: f32, r: f32) -> String {
+    let frac = (pct.min(100) as f32) / 100.0;
+    if frac <= 0.0 {
+        return String::new();
+    }
+    let start = -std::f32::consts::FRAC_PI_2;
+    if frac >= 0.999 {
+        return format!(
+            "M {:.1} {:.1} A {:.1} {:.1} 0 1 1 {:.1} {:.1} A {:.1} {:.1} 0 1 1 {:.1} {:.1}",
+            cx,
+            cy - r,
+            r,
+            r,
+            cx,
+            cy + r,
+            r,
+            r,
+            cx,
+            cy - r
+        );
+    }
+    let end = start + frac * std::f32::consts::TAU;
+    let x = cx + r * end.cos();
+    let y = cy + r * end.sin();
+    let large = if frac > 0.5 { 1 } else { 0 };
+    format!(
+        "M {:.1} {:.1} A {:.1} {:.1} 0 {} 1 {:.1} {:.1}",
+        cx,
+        cy - r,
+        r,
+        r,
+        large,
+        x,
+        y
+    )
+}
+
+fn trim_history<T>(values: &mut Vec<T>) {
+    if values.len() > HISTORY_LEN {
+        let excess = values.len() - HISTORY_LEN;
+        values.drain(0..excess);
+    }
+}
+
+fn meminfo() -> (u64, u64, u64, u64) {
     let mut total = 0u64;
     let mut avail = 0u64;
     let mut swap_total = 0u64;
@@ -303,13 +564,17 @@ fn meminfo() -> (u64, u64, u64) {
             }
         }
     }
-    (total, avail, swap_total.saturating_sub(swap_free))
+    (
+        total,
+        avail,
+        swap_total.saturating_sub(swap_free),
+        swap_total,
+    )
 }
 
 fn read_processes(prev: &HashMap<i32, u64>) -> (Vec<ProcessItem>, HashMap<i32, u64>, u64) {
     let mut next = HashMap::new();
-    let mut processes = Vec::new();
-    let (_, _, _) = meminfo();
+    let mut raw: Vec<(ProcessItem, u64)> = Vec::new();
     let page_kib = 4u64;
     let entries = fs::read_dir("/proc").ok();
     if let Some(entries) = entries {
@@ -372,19 +637,39 @@ fn read_processes(prev: &HashMap<i32, u64>) -> (Vec<ProcessItem>, HashMap<i32, u
                 .get(&pid)
                 .map(|old| ticks.saturating_sub(*old))
                 .unwrap_or(0);
-            processes.push(ProcessItem {
+            let memory = if rss_kib >= 1024 * 1024 {
+                format!("{:.1} GiB", rss_kib as f64 / 1024.0 / 1024.0)
+            } else if rss_kib >= 1024 {
+                format!("{} MiB", rss_kib / 1024)
+            } else {
+                format!("{rss_kib} KiB")
+            };
+            let item = ProcessItem {
                 pid: pid.to_string().into(),
                 name: comm.chars().take(40).collect::<String>().into(),
                 user: user.into(),
                 cpu: format!("{cpu} ticks").into(),
-                memory: format!("{} MiB", rss_kib / 1024).into(),
+                memory: memory.into(),
                 status: state.into(),
-            });
+                mem_share: 0,
+                rank: "".into(),
+            };
+            raw.push((item, rss_kib));
         }
     }
-    processes.sort_by(|a, b| b.memory.cmp(&a.memory));
-    processes.truncate(120);
-    let count = processes.len() as u64;
+    raw.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let count = raw.len() as u64;
+    raw.truncate(120);
+    let max_rss = raw.first().map(|(_, rss)| *rss).unwrap_or(1).max(1);
+    let processes: Vec<ProcessItem> = raw
+        .into_iter()
+        .enumerate()
+        .map(|(index, (mut item, rss))| {
+            item.mem_share = ((rss as f64 / max_rss as f64) * 100.0).round() as i32;
+            item.rank = format!("{:02}", index + 1).into();
+            item
+        })
+        .collect();
     (processes, next, count)
 }
 
@@ -652,6 +937,8 @@ fn priority_items(report: &ScanReport) -> Vec<PriorityItem> {
             summary: r.outcome.summary.clone().into(),
             status: status_key(r.outcome.status).into(),
             severity: r.meta.severity.label().into(),
+            category: r.meta.category.label().into(),
+            category_key: category_key(r.meta.category).into(),
             remediation: r
                 .outcome
                 .remediation
@@ -708,9 +995,16 @@ fn refresh_page(ui: &AppWindow, state: &State) {
     let scanning = state.scanning();
     let (title, subtitle, view, active_category) = if state.view == "tasks" {
         (
-            "Applications".to_string(),
+            "Task Manager".to_string(),
             "Running applications, process health and resource use".to_string(),
             "tasks",
+            "",
+        )
+    } else if state.view == "protections" {
+        (
+            "Protections".to_string(),
+            "File access and system protection controls on this device".to_string(),
+            "protections",
             "",
         )
     } else if state.view == "threats" {
@@ -769,7 +1063,7 @@ fn refresh_page(ui: &AppWindow, state: &State) {
             let summary = &report.summary;
             format!(
                 "Last scan {} · {} · {} · {} mode",
-                report.generated_at,
+                short_timestamp(&report.generated_at),
                 format_duration(summary.duration_ms),
                 plural(summary.counts.total(), "check", "checks"),
                 if summary.elevated {
@@ -990,27 +1284,145 @@ fn refresh_selection(ui: &AppWindow, state: &State) {
     ui.set_sel_tags(meta.tags.join(" · ").into());
 }
 
+fn publish_live(ui: &AppWindow, state: &State) {
+    ui.set_cpu_percent(state.cpu_percent as i32);
+    ui.set_memory_percent(state.memory_percent as i32);
+    ui.set_swap_percent(state.swap_percent as i32);
+    ui.set_disk_percent(state.disk_percent as i32);
+    ui.set_network_recv(format_bytes_per_sec(state.network_recv_bps).into());
+    ui.set_network_sent(format_bytes_per_sec(state.network_sent_bps).into());
+    ui.set_net_recv_total(state.network_recv_total_text.clone().into());
+    ui.set_net_sent_total(state.network_sent_total_text.clone().into());
+    ui.set_disk_read_text(format_bytes_per_sec(state.disk_read_bps).into());
+    ui.set_disk_write_text(format_bytes_per_sec(state.disk_write_bps).into());
+    ui.set_disk_detail(
+        format!(
+            "{} GiB used / {} GiB",
+            state.disk_used_gib, state.disk_total_gib
+        )
+        .into(),
+    );
+    ui.set_host_uptime(state.host_uptime.clone().into());
+    ui.set_cpu_freq(state.cpu_freq.clone().into());
+    ui.set_cpu_cores(state.cpu_cores.clone().into());
+    ui.set_mem_used(state.mem_used_text.clone().into());
+    ui.set_mem_total(state.mem_total_text.clone().into());
+    ui.set_mem_free(state.mem_free_text.clone().into());
+    ui.set_disk_used(state.disk_used_text.clone().into());
+    ui.set_disk_total(state.disk_total_text.clone().into());
+    ui.set_disk_free(state.disk_free_text.clone().into());
+    ui.set_swap_text(state.swap_text.clone().into());
+
+    let net_in: Vec<f64> = state.network_in_history.iter().map(|v| *v as f64).collect();
+    let net_out: Vec<f64> = state
+        .network_out_history
+        .iter()
+        .map(|v| *v as f64)
+        .collect();
+    let net_peak = net_in
+        .iter()
+        .chain(net_out.iter())
+        .fold(0.0f64, |acc, &v| acc.max(v));
+    let net_scale = nice_ceil(net_peak).max(1024.0);
+    let (in_line, in_area) = series_paths(&net_in, net_scale, 300.0, 100.0);
+    let (out_line, _) = series_paths(&net_out, net_scale, 300.0, 100.0);
+    ui.set_net_in_line(in_line.into());
+    ui.set_net_in_area(in_area.into());
+    ui.set_net_out_line(out_line.into());
+    ui.set_net_scale_max(format_bytes_per_sec(net_scale as u64).into());
+    ui.set_net_scale_mid(format_bytes_per_sec((net_scale / 2.0) as u64).into());
+
+    let disk_read: Vec<f64> = state.disk_read_history.iter().map(|v| *v as f64).collect();
+    let disk_write: Vec<f64> = state.disk_write_history.iter().map(|v| *v as f64).collect();
+    let disk_peak = disk_read
+        .iter()
+        .chain(disk_write.iter())
+        .fold(0.0f64, |acc, &v| acc.max(v));
+    let disk_scale = nice_ceil(disk_peak).max(1024.0);
+    let (read_line, read_area) = series_paths(&disk_read, disk_scale, 300.0, 100.0);
+    let (write_line, _) = series_paths(&disk_write, disk_scale, 300.0, 100.0);
+    ui.set_disk_read_line(read_line.into());
+    ui.set_disk_read_area(read_area.into());
+    ui.set_disk_write_line(write_line.into());
+    ui.set_disk_scale_max(format_bytes_per_sec(disk_scale as u64).into());
+    ui.set_disk_scale_mid(format_bytes_per_sec((disk_scale / 2.0) as u64).into());
+
+    let cpu_values: Vec<f64> = state.cpu_history.iter().map(|v| *v as f64).collect();
+    let (cpu_line, cpu_area) = series_paths(&cpu_values, 100.0, 300.0, 100.0);
+    ui.set_cpu_line(cpu_line.into());
+    ui.set_cpu_area(cpu_area.into());
+    let mem_values: Vec<f64> = state.memory_history.iter().map(|v| *v as f64).collect();
+    let (mem_line, mem_area) = series_paths(&mem_values, 100.0, 300.0, 100.0);
+    ui.set_mem_line(mem_line.into());
+    ui.set_mem_area(mem_area.into());
+
+    ui.set_cpu_arc(gauge_arc(state.cpu_percent, 60.0, 60.0, 46.0).into());
+    ui.set_mem_arc(gauge_arc(state.memory_percent, 60.0, 60.0, 46.0).into());
+    ui.set_disk_arc(gauge_arc(state.disk_percent, 60.0, 60.0, 46.0).into());
+
+    let top: Vec<ProcessItem> = state.processes.iter().take(5).cloned().collect();
+    ui.set_top_processes(ModelRc::new(VecModel::from(top)));
+}
+
 fn refresh_live(ui: &AppWindow, state: &mut State) {
-    let (mut processes, next, count) = read_processes(&state.prev_cpu_ticks);
+    let now = Instant::now();
+    let elapsed = state
+        .prev_sample
+        .map(|t| now.duration_since(t).as_secs_f64())
+        .unwrap_or(2.0)
+        .clamp(0.5, 10.0);
+    state.prev_sample = Some(now);
+
+    let (processes, next, count) = read_processes(&state.prev_cpu_ticks);
     state.prev_cpu_ticks = next;
-    let (total, avail, swap_used) = meminfo();
+    let (total, avail, swap_used, swap_total) = meminfo();
     let used = total.saturating_sub(avail);
-    let mem_pct = total.checked_div(100).map_or(0, |_| {
-        used.saturating_mul(100).checked_div(total).unwrap_or(0)
-    }) as u8;
-    let cpu_pct = cpu_percent_from_load();
-    let swap_pct = if total == 0 {
-        0
+    let mem_pct = used
+        .saturating_mul(100)
+        .checked_div(total)
+        .map(|v| v.min(100) as u8)
+        .unwrap_or(0);
+    let swap_pct = swap_used
+        .saturating_mul(100)
+        .checked_div(swap_total)
+        .map(|v| v.min(100) as u8)
+        .unwrap_or(0);
+
+    let (cpu_total, cpu_idle) = read_cpu_times();
+    let (prev_total, prev_idle) = state.prev_cpu_stat;
+    let cpu_pct = if cpu_total > prev_total && prev_total > 0 {
+        let d_total = cpu_total - prev_total;
+        let d_idle = cpu_idle.saturating_sub(prev_idle);
+        (((d_total.saturating_sub(d_idle)) as f64 / d_total as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8
     } else {
-        (swap_used.saturating_mul(100) / 1024).clamp(0, 100) as u8
+        cpu_percent_from_load()
     };
+    state.prev_cpu_stat = (cpu_total, cpu_idle);
+
     let (disk_used, disk_total, disk_pct) = disk_usage();
+    let disk_free = disk_total.saturating_sub(disk_used);
+
     let (recv_total, sent_total) = network_bytes();
+    let recv_bps =
+        (recv_total.saturating_sub(state.prev_network_recv) as f64 / elapsed).round() as u64;
+    let sent_bps =
+        (sent_total.saturating_sub(state.prev_network_sent) as f64 / elapsed).round() as u64;
+    state.prev_network_recv = recv_total;
+    state.prev_network_sent = sent_total;
+    state.network_recv_total_text = format_bytes_total(recv_total);
+    state.network_sent_total_text = format_bytes_total(sent_total);
+    let (disk_rd, disk_wr) = diskstats_totals();
+    let read_bps = (disk_rd.saturating_sub(state.prev_disk_read) as f64 / elapsed).round() as u64;
+    let write_bps = (disk_wr.saturating_sub(state.prev_disk_write) as f64 / elapsed).round() as u64;
+    state.prev_disk_read = disk_rd;
+    state.prev_disk_write = disk_wr;
+
     let load = fs::read_to_string("/proc/loadavg")
         .ok()
         .and_then(|text| text.split_whitespace().next().map(str::to_string))
         .unwrap_or_else(|| "0.00".to_string());
-    processes.sort_by(|a, b| b.memory.cmp(&a.memory));
     state.processes = processes;
     state.cpu_percent = cpu_pct;
     state.memory_percent = mem_pct;
@@ -1018,40 +1430,64 @@ fn refresh_live(ui: &AppWindow, state: &mut State) {
     state.disk_percent = disk_pct;
     state.disk_used_gib = disk_used;
     state.disk_total_gib = disk_total;
+    state.network_recv_bps = recv_bps;
+    state.network_sent_bps = sent_bps;
+    state.disk_read_bps = read_bps;
+    state.disk_write_bps = write_bps;
+
     state.cpu_history.push(cpu_pct);
     state.memory_history.push(mem_pct);
-    let recv_delta = recv_total.saturating_sub(state.prev_network_recv);
-    let sent_delta = sent_total.saturating_sub(state.prev_network_sent);
-    state.prev_network_recv = recv_total;
-    state.prev_network_sent = sent_total;
-    state.network_recv_bps = recv_delta;
-    state.network_sent_bps = sent_delta;
-    let network_value =
-        ((recv_delta as f64 / (1024.0 * 1024.0)).clamp(0.0, 10.0) * 10.0).round() as u8;
-    state.network_history.push(network_value);
-    if state.cpu_history.len() > 32 {
-        state.cpu_history.remove(0);
-    }
-    if state.memory_history.len() > 32 {
-        state.memory_history.remove(0);
-    }
-    if state.network_history.len() > 32 {
-        state.network_history.remove(0);
-    }
+    state.network_in_history.push(recv_bps);
+    state.network_out_history.push(sent_bps);
+    state.disk_read_history.push(read_bps);
+    state.disk_write_history.push(write_bps);
+    trim_history(&mut state.cpu_history);
+    trim_history(&mut state.memory_history);
+    trim_history(&mut state.network_in_history);
+    trim_history(&mut state.network_out_history);
+    trim_history(&mut state.disk_read_history);
+    trim_history(&mut state.disk_write_history);
+
+    state.host_uptime = uptime_text();
+    let (freq, cores) = cpu_info();
+    state.cpu_freq = freq;
+    state.cpu_cores = cores.clone();
+    state.mem_used_text = format_gib(used);
+    state.mem_total_text = format_gib(total);
+    state.mem_free_text = format_gib(avail);
+    state.disk_used_text = format!("{disk_used} GiB");
+    state.disk_total_text = format!("{disk_total} GiB");
+    state.disk_free_text = format!("{disk_free} GiB");
+    state.swap_text = format!(
+        "{} / {} used",
+        format_gib(swap_used),
+        format_gib(swap_total)
+    );
+
     state.live_summary = format!(
-        "Load {load} · Memory {mem_pct}% · {count} processes · Swap {} MiB",
-        swap_used / 1024
+        "Load {load} · Memory {mem_pct}% · {count} processes · Swap {}",
+        format_gib(swap_used)
     );
     ui.set_processes(ModelRc::new(VecModel::from(state.processes.clone())));
     ui.set_live_summary(state.live_summary.clone().into());
-    let cpu_detail = format!("1-minute load: {load}");
-    let mem_detail = format!("{} MiB used of {} MiB", used / 1024, total / 1024);
-    let swap_detail = format!("{} MiB currently used", swap_used / 1024);
     state.resource_items = vec![
+        ResourceItem {
+            label: "CPU".into(),
+            value: format!("{cpu_pct}%").into(),
+            detail: format!("{} cores · load {load}", cores).into(),
+            tone: if cpu_pct >= 90 {
+                "fail"
+            } else if cpu_pct >= 75 {
+                "warning"
+            } else {
+                "pass"
+            }
+            .into(),
+        },
         ResourceItem {
             label: "Load average".into(),
             value: load.clone().into(),
-            detail: cpu_detail.into(),
+            detail: format!("1-minute load: {load}").into(),
             tone: if load.parse::<f64>().unwrap_or(0.0) > 2.0 {
                 "warning"
             } else {
@@ -1062,7 +1498,7 @@ fn refresh_live(ui: &AppWindow, state: &mut State) {
         ResourceItem {
             label: "Memory".into(),
             value: format!("{mem_pct}%").into(),
-            detail: mem_detail.into(),
+            detail: format!("{} used of {}", format_gib(used), format_gib(total)).into(),
             tone: if mem_pct >= 90 {
                 "fail"
             } else if mem_pct >= 75 {
@@ -1074,12 +1510,430 @@ fn refresh_live(ui: &AppWindow, state: &mut State) {
         },
         ResourceItem {
             label: "Swap".into(),
-            value: format!("{} MiB", swap_used / 1024).into(),
-            detail: swap_detail.into(),
+            value: format_gib(swap_used).into(),
+            detail: format!("{} currently used", format_gib(swap_used)).into(),
             tone: if swap_used > 0 { "warning" } else { "pass" }.into(),
         },
     ];
     ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
+    publish_live(ui, state);
+}
+
+const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
+    (
+        "INT-603",
+        "SSH key permissions",
+        "File access",
+        "Verifies that private SSH keys are readable only by their owner.",
+        "Prevents silent theft of SSH credentials.",
+        false,
+    ),
+    (
+        "EXP-1003",
+        "Sensitive configuration permissions",
+        "File access",
+        "Verifies that credential stores and system configuration files are not world-readable.",
+        "Protects secrets and service configuration on disk.",
+        false,
+    ),
+    (
+        "INT-602",
+        "World-writable system paths",
+        "File access",
+        "Checks system directories for files that any local user can modify.",
+        "Stops local users hijacking system binaries or scripts.",
+        false,
+    ),
+    (
+        "SYS-103",
+        "Filesystem link protections",
+        "File access",
+        "Checks symlink and hardlink restrictions and protected regular files.",
+        "Prevents link-based privilege escalation.",
+        false,
+    ),
+    (
+        "EXP-1001",
+        "Kernel attack-surface switches",
+        "Kernel",
+        "Restricts unprivileged BPF, kernel pointer leaks, dmesg access and ptrace scope via a persistent sysctl drop-in.",
+        "Reduces the local privilege-escalation surface.",
+        true,
+    ),
+    (
+        "SYS-101",
+        "Kernel memory protections",
+        "Kernel",
+        "Checks address-space randomisation, non-executable mappings, stack protection and kernel pointer visibility.",
+        "Limits exploitation of memory-corruption flaws.",
+        false,
+    ),
+    (
+        "ACC-201",
+        "Host firewall",
+        "Network",
+        "Checks whether an active host firewall policy is enforcing rules.",
+        "Filters unwanted inbound connections.",
+        false,
+    ),
+    (
+        "NET-501",
+        "Listening service exposure",
+        "Network",
+        "Reviews services that listen on non-loopback interfaces.",
+        "Reduces the remotely reachable attack surface.",
+        false,
+    ),
+    (
+        "ACC-205",
+        "Sudo policy review",
+        "Access",
+        "Reviews sudoers rules for broad passwordless or unbounded privilege grants.",
+        "Limits privilege escalation through sudo.",
+        false,
+    ),
+    (
+        "UPD-301",
+        "Automatic security updates",
+        "Updates",
+        "Checks whether security updates are applied automatically or promptly.",
+        "Shortens exposure to known vulnerabilities.",
+        false,
+    ),
+    (
+        "USB-901",
+        "USB device authorization policy",
+        "Devices",
+        "Checks whether a device authorization policy is in place before new USB devices are accepted.",
+        "Blocks rogue input and storage devices.",
+        false,
+    ),
+];
+
+fn protection_items(report: Option<&ScanReport>) -> Vec<ProtectionItem> {
+    let mut rows = Vec::with_capacity(PROTECTION_SPECS.len());
+    for &(id, title, group, description, impact, actionable) in PROTECTION_SPECS {
+        let status = report
+            .and_then(|r| r.checks.iter().find(|c| c.meta.id == id))
+            .map(|c| c.outcome.status);
+        let (state, label, tone, enabled) = match status {
+            Some(Status::Pass) => ("active", "ENABLED & PROTECTING", "pass", true),
+            Some(Status::Warning) => ("needs-review", "NEEDS REVIEW", "warning", false),
+            Some(Status::Fail) => ("needs-review", "AT RISK", "fail", false),
+            Some(Status::Error) => ("needs-review", "CHECK FAILED", "fail", false),
+            Some(Status::Info) => ("ready", "READY", "info", false),
+            Some(Status::Skipped) => ("disabled", "NOT ACTIVE", "mute", false),
+            None => ("ready", "NOT SCANNED", "mute", false),
+        };
+        let can_apply = actionable
+            && report.is_some()
+            && !enabled
+            && matches!(state, "needs-review" | "disabled");
+        rows.push(ProtectionItem {
+            id: id.into(),
+            title: title.into(),
+            group: group.into(),
+            description: description.into(),
+            impact: impact.into(),
+            state: state.into(),
+            state_label: label.into(),
+            tone: tone.into(),
+            enabled,
+            locked: !can_apply,
+        });
+    }
+    rows
+}
+
+fn publish_protections(ui: &AppWindow, state: &State) {
+    let all = protection_items(state.report.as_ref());
+    let query = state.protection_filter.to_lowercase();
+    let filtered: Vec<ProtectionItem> = if query.is_empty() {
+        all.clone()
+    } else {
+        all.iter()
+            .filter(|p| {
+                p.id.to_lowercase().contains(&query)
+                    || p.title.to_lowercase().contains(&query)
+                    || p.group.to_lowercase().contains(&query)
+                    || p.description.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect()
+    };
+    ui.set_protections(ModelRc::new(VecModel::from(filtered)));
+
+    let total = all.len();
+    let count_state = |wanted: &str| all.iter().filter(|p| p.state == wanted).count();
+    let active = count_state("active");
+    let ready = count_state("ready");
+    let review = count_state("needs-review");
+    let disabled = count_state("disabled");
+    let pct = if total == 0 {
+        0u8
+    } else {
+        ((active as f64 / total as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    };
+    ui.set_protection_coverage(pct as i32);
+    ui.set_protection_arc(gauge_arc(pct, 60.0, 60.0, 46.0).into());
+    ui.set_protection_active_count(active.to_string().into());
+    ui.set_protection_ready_count(ready.to_string().into());
+    ui.set_protection_review_count(review.to_string().into());
+    ui.set_protection_disabled_count(disabled.to_string().into());
+    ui.set_protection_total_text(total.to_string().into());
+    ui.set_protection_checks_text(state.metas.len().to_string().into());
+    let (findings, critical) = state
+        .report
+        .as_ref()
+        .map(|r| {
+            let counts = &r.summary.counts;
+            (counts.warning + counts.fail + counts.error, counts.fail)
+        })
+        .unwrap_or((0, 0));
+    ui.set_protection_findings_text(findings.to_string().into());
+    ui.set_protection_critical_text(critical.to_string().into());
+    ui.set_protection_scope_text(
+        if state.report.is_some() {
+            "Coverage is computed from the latest read-only scan."
+        } else {
+            "Run a scan to evaluate these protection controls."
+        }
+        .into(),
+    );
+}
+
+fn parse_ss_process(raw: &str) -> String {
+    if let Some(pos) = raw.find("((\"") {
+        let rest = &raw[pos + 3..];
+        let name = rest.split('"').next().unwrap_or("");
+        let pid = raw
+            .find("pid=")
+            .map(|p| {
+                raw[p + 4..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        if !name.is_empty() {
+            if pid.is_empty() {
+                return name.to_string();
+            }
+            return format!("{name} · pid {pid}");
+        }
+    }
+    "—".to_string()
+}
+
+fn scan_connections() -> Vec<ConnectionItem> {
+    let cancel = AtomicBool::new(false);
+    let out = yata_core::util::run("ss", &["-H", "-tunap"], Duration::from_secs(2), &cancel);
+    let mut raw: Vec<(String, String, String, String, String)> = Vec::new();
+    for line in out.stdout.lines().take(180) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 6 {
+            continue;
+        }
+        let proto = parts[0].to_uppercase();
+        if proto != "TCP" && proto != "UDP" {
+            continue;
+        }
+        let state = parts[1].to_string();
+        let local = parts[4].to_string();
+        let remote = parts[5].to_string();
+        let process = parse_ss_process(&parts[6..].join(" "));
+        raw.push((proto, local, remote, state, process));
+    }
+    raw.sort_by_key(|(_, _, _, state, _)| match state.as_str() {
+        "ESTAB" | "ESTABLISHED" => 0,
+        "LISTEN" => 1,
+        "UNCONN" => 2,
+        _ => 3,
+    });
+    raw.into_iter()
+        .enumerate()
+        .map(
+            |(index, (proto, local, remote, state, process))| ConnectionItem {
+                key: index as i32,
+                proto: proto.into(),
+                local: local.into(),
+                remote: remote.into(),
+                state: state.into(),
+                process: process.into(),
+                selected: false,
+            },
+        )
+        .collect()
+}
+
+fn refresh_connections_data(state: &mut State) {
+    let previous = state
+        .connection_selected
+        .and_then(|i| state.connections.get(i).cloned());
+    state.connections = scan_connections();
+    let mut selected = previous.and_then(|old| {
+        state.connections.iter().position(|c| {
+            c.proto == old.proto
+                && c.local == old.local
+                && c.remote == old.remote
+                && c.process == old.process
+        })
+    });
+    if selected.is_none() && !state.connections.is_empty() {
+        selected = Some(0);
+    }
+    state.connection_selected = selected;
+}
+
+fn connection_assessment(c: &ConnectionItem) -> String {
+    let local = c.local.as_str();
+    let remote = c.remote.as_str();
+    let state = c.state.as_str();
+    let is_loopback = |endpoint: &str| {
+        endpoint.starts_with("127.")
+            || endpoint.starts_with("[::1]")
+            || endpoint.starts_with("::1")
+            || endpoint.starts_with("localhost")
+    };
+    let wildcard = |endpoint: &str| {
+        endpoint.starts_with("0.0.0.0:")
+            || endpoint.starts_with("[::]:")
+            || endpoint.starts_with("*:")
+    };
+    let mut facts: Vec<String> = Vec::new();
+    match state {
+        "LISTEN" => facts.push("Listening socket waiting for inbound connections.".into()),
+        "UNCONN" => facts.push("Bound UDP socket waiting for datagrams.".into()),
+        "ESTAB" | "ESTABLISHED" => {
+            facts.push("Established connection observed in the current kernel socket table.".into())
+        }
+        "TIME-WAIT" => {
+            facts.push("Recently closed connection waiting for lingering packets to expire.".into())
+        }
+        "CLOSE-WAIT" | "FIN-WAIT-1" | "FIN-WAIT-2" => facts.push(
+            "Connection is closing; the local endpoint has already sent or received a close."
+                .into(),
+        ),
+        _ => facts.push("Socket observed in the current kernel socket table.".into()),
+    }
+    if is_loopback(local) && is_loopback(remote) {
+        facts.push("Traffic stays on the loopback interface and never leaves this machine.".into());
+    } else if is_loopback(local) && wildcard(remote) {
+        facts.push("Local loopback listener; only processes on this machine can connect.".into());
+    } else if wildcard(local) && matches!(state, "LISTEN" | "UNCONN") {
+        facts.push("Listener is bound to all network interfaces.".into());
+    } else if is_loopback(local) {
+        facts.push("Local endpoint is bound to loopback.".into());
+    } else if matches!(state, "ESTAB" | "ESTABLISHED") {
+        if remote.ends_with(":443") {
+            facts.push(
+                "Remote peer is on port 443; verify the owning process before drawing conclusions."
+                    .into(),
+            );
+        } else {
+            facts.push("Remote peer is outside loopback; verify the owning process and destination before restricting.".into());
+        }
+    }
+    facts.push(
+        "Yata Guard only reads socket metadata; it does not inspect packets or block connections."
+            .into(),
+    );
+    facts.join(" ")
+}
+
+fn publish_connections(ui: &AppWindow, state: &State) {
+    let query = state.connection_filter.to_lowercase();
+    let visible: Vec<ConnectionItem> = state
+        .connections
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            query.is_empty()
+                || c.proto.to_lowercase().contains(&query)
+                || c.local.to_lowercase().contains(&query)
+                || c.remote.to_lowercase().contains(&query)
+                || c.state.to_lowercase().contains(&query)
+                || c.process.to_lowercase().contains(&query)
+        })
+        .map(|(index, c)| {
+            let mut item = c.clone();
+            item.selected = state.connection_selected == Some(index);
+            item
+        })
+        .collect();
+    ui.set_connections(ModelRc::new(VecModel::from(visible)));
+
+    let is_active = |s: &str| s == "ESTAB" || s == "ESTABLISHED";
+    let is_listen = |s: &str| s == "LISTEN" || s == "UNCONN";
+    let active = state
+        .connections
+        .iter()
+        .filter(|c| is_active(c.state.as_str()))
+        .count();
+    let listening = state
+        .connections
+        .iter()
+        .filter(|c| is_listen(c.state.as_str()))
+        .count();
+    ui.set_net_active_count(active.to_string().into());
+    ui.set_net_listen_count(listening.to_string().into());
+    ui.set_net_total_count(state.connections.len().to_string().into());
+    ui.set_net_connection_summary(
+        format!(
+            "{} total · {} listening · {} established · source: ss -tunap",
+            state.connections.len(),
+            listening,
+            active
+        )
+        .into(),
+    );
+
+    if let Some(selected) = state
+        .connection_selected
+        .and_then(|i| state.connections.get(i))
+    {
+        ui.set_con_has_selection(true);
+        ui.set_con_proto(selected.proto.clone());
+        ui.set_con_local(selected.local.clone());
+        ui.set_con_remote(selected.remote.clone());
+        ui.set_con_state(selected.state.clone());
+        ui.set_con_process(selected.process.clone());
+        ui.set_con_endpoint(
+            format!(
+                "{}  {} → {}",
+                selected.proto, selected.local, selected.remote
+            )
+            .into(),
+        );
+        ui.set_con_assessment(connection_assessment(selected).into());
+    } else {
+        ui.set_con_has_selection(false);
+        ui.set_con_proto("".into());
+        ui.set_con_local("".into());
+        ui.set_con_remote("".into());
+        ui.set_con_state("".into());
+        ui.set_con_process("".into());
+        ui.set_con_endpoint("".into());
+        ui.set_con_assessment("No active or listening sockets were reported by ss.".into());
+    }
+}
+
+fn publish_settings(ui: &AppWindow, state: &State) {
+    ui.set_settings_items(ModelRc::new(VecModel::from(state.settings_items.clone())));
+    let total = state.settings_items.len();
+    let aligned = state
+        .settings_items
+        .iter()
+        .filter(|item| item.tone == "pass")
+        .count();
+    ui.set_settings_aligned(aligned.to_string().into());
+    ui.set_settings_total(total.to_string().into());
+    ui.set_settings_remaining(total.saturating_sub(aligned).to_string().into());
+    ui.set_settings_summary(
+        format!("{aligned} of {total} sysctl settings aligned with recommended values").into(),
+    );
 }
 
 fn refresh_all(ui: &AppWindow, state: &State) {
@@ -1092,26 +1946,38 @@ fn refresh_all(ui: &AppWindow, state: &State) {
     ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
     ui.set_live_summary(state.live_summary.clone().into());
     ui.set_system_update_summary(state.system_update_summary.clone().into());
-    ui.set_cpu_percent(state.cpu_percent as i32);
-    ui.set_memory_percent(state.memory_percent as i32);
-    ui.set_disk_percent(state.disk_percent as i32);
-    ui.set_swap_percent(state.swap_percent as i32);
-    ui.set_cpu_chart_path(history_path(&state.cpu_history, 420.0, 80.0).into());
-    ui.set_memory_chart_path(history_path(&state.memory_history, 420.0, 80.0).into());
-    ui.set_network_chart_path(history_path(&state.network_history, 420.0, 80.0).into());
-    ui.set_network_recv(format_bytes_per_sec(state.network_recv_bps).into());
-    ui.set_network_sent(format_bytes_per_sec(state.network_sent_bps).into());
-    ui.set_disk_detail(
-        format!(
-            "{} GiB used / {} GiB",
-            state.disk_used_gib, state.disk_total_gib
-        )
-        .into(),
-    );
+    publish_live(ui, state);
 
     ui.set_categories(ModelRc::new(VecModel::from(category_items(
         state.report.as_ref(),
     ))));
+    publish_protections(ui, state);
+    publish_connections(ui, state);
+    publish_settings(ui, state);
+
+    let startup_total = state.startup_items.len();
+    let startup_enabled = state
+        .startup_items
+        .iter()
+        .filter(|i| i.state == "enabled")
+        .count();
+    let startup_review = state
+        .startup_items
+        .iter()
+        .filter(|i| i.impact == "high" || i.impact == "medium")
+        .count();
+    ui.set_startup_total(startup_total.to_string().into());
+    ui.set_startup_enabled(startup_enabled.to_string().into());
+    ui.set_startup_review(startup_review.to_string().into());
+
+    let updates_total = state.update_items.len();
+    let updates_security = state
+        .update_items
+        .iter()
+        .filter(|i| i.status == "security")
+        .count();
+    ui.set_updates_total_count(updates_total.to_string().into());
+    ui.set_updates_security_count(updates_security.to_string().into());
 
     let priorities = state
         .report
@@ -1129,6 +1995,26 @@ fn refresh_all(ui: &AppWindow, state: &State) {
         }
         .into(),
     );
+    let threat_total = priorities.len();
+    let threat_high = priorities
+        .iter()
+        .filter(|p| p.severity == "Critical" || p.severity == "High")
+        .count();
+    let threat_categories = priorities
+        .iter()
+        .map(|p| p.category_key.clone())
+        .collect::<HashSet<_>>()
+        .len();
+    ui.set_threat_total(threat_total.to_string().into());
+    ui.set_threat_high(threat_high.to_string().into());
+    ui.set_threat_categories(threat_categories.to_string().into());
+    let vuln_rows: Vec<PriorityItem> = priorities
+        .iter()
+        .filter(|p| p.category_key == "exposure" || p.category_key == "updates")
+        .cloned()
+        .collect();
+    ui.set_vuln_findings_count(vuln_rows.len().to_string().into());
+    ui.set_vuln_findings(ModelRc::new(VecModel::from(vuln_rows)));
     ui.set_priorities(ModelRc::new(VecModel::from(priorities)));
 
     let visible = visible_items(state);
@@ -1267,6 +2153,7 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
 
                 match outcome {
                     Some((true, duration)) => {
+                        app.set_close_confirm(false);
                         STATE.with(|s| refresh_all(&app, &s.borrow()));
                         show_notice(
                             &app,
@@ -1277,6 +2164,7 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
                         );
                     }
                     Some((false, _)) => {
+                        app.set_close_confirm(false);
                         STATE.with(|s| refresh_all(&app, &s.borrow()));
                         show_notice(&app, "Scan stopped. The previous report was kept.".into());
                     }
@@ -1444,7 +2332,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.view = "startup".to_string();
                         state.category = None;
                         state.startup_items = scan_startup_items();
-                        state.resource_items = scan_settings();
+                    }
+                    "protections" => {
+                        state.overview = false;
+                        state.view = "protections".to_string();
+                        state.category = None;
                     }
                     "updates" => {
                         state.overview = false;
@@ -1458,7 +2350,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.overview = false;
                         state.view = "settings".to_string();
                         state.category = None;
-                        state.resource_items = scan_settings();
+                        state.settings_items = scan_settings();
                     }
                     "threats" => {
                         state.overview = false;
@@ -1469,6 +2361,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.overview = false;
                         state.view = "network".to_string();
                         state.category = None;
+                        refresh_connections_data(&mut state);
                     }
                     "vulnerabilities" | "vulnerability" => {
                         state.overview = false;
@@ -1569,6 +2462,123 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
+        ui.on_window_minimize(move || {
+            if let Some(app) = weak.upgrade() {
+                app.window().set_minimized(true);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_window_toggle_maximize(move || {
+            if let Some(app) = weak.upgrade() {
+                USER_WINDOW_ACTION.store(true, Ordering::Relaxed);
+                let next = !app.window().is_maximized();
+                app.window().set_maximized(next);
+                app.set_window_maximized(next);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_window_close(move || {
+            STATE.with(|s| {
+                if let Some(flag) = &s.borrow().cancel {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            });
+            if let Some(app) = weak.upgrade() {
+                app.set_close_confirm(false);
+                app.window().hide().ok();
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_filter_protections(move |query: SharedString| {
+            STATE.with(|s| s.borrow_mut().protection_filter = query.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| publish_protections(&app, &s.borrow()));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_filter_connections(move |query: SharedString| {
+            STATE.with(|s| s.borrow_mut().connection_filter = query.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| publish_connections(&app, &s.borrow()));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_select_connection(move |key: i32| {
+            STATE.with(|s| {
+                let mut state = s.borrow_mut();
+                let key = key.max(0) as usize;
+                if key < state.connections.len() {
+                    state.connection_selected = Some(key);
+                }
+            });
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| publish_connections(&app, &s.borrow()));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            let scanning = STATE.with(|s| s.borrow().scanning());
+            if scanning {
+                if let Some(app) = weak.upgrade() {
+                    app.set_close_confirm(true);
+                }
+                slint::CloseRequestResponse::KeepWindowShown
+            } else {
+                slint::Timer::single_shot(Duration::from_millis(10), move || {
+                    let _ = slint::quit_event_loop();
+                });
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let live_timer = slint::Timer::default();
+        live_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(2000),
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    let maximized = app.window().is_maximized();
+                    if maximized != app.get_window_maximized() {
+                        app.set_window_maximized(maximized);
+                    }
+                    STATE.with(|s| {
+                        let mut state = s.borrow_mut();
+                        if state.view == "overview"
+                            || state.view == "tasks"
+                            || state.view == "network"
+                        {
+                            refresh_live(&app, &mut state);
+                            if state.view == "network" {
+                                state.network_ticks = state.network_ticks.wrapping_add(1);
+                                if state.network_ticks % 3 == 0 {
+                                    refresh_connections_data(&mut state);
+                                }
+                                publish_connections(&app, &state);
+                            }
+                        }
+                    });
+                }
+            },
+        );
+        std::mem::forget(live_timer);
+    }
+    {
+        let weak = ui.as_weak();
         ui.on_request_fix(move |id: SharedString| {
             let id = id.to_string();
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("yata-guard"));
@@ -1626,12 +2636,18 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.prev_cpu_ticks = next;
                     state.processes = processes;
                     state.live_summary = format!("{count} processes · manual refresh");
-                    let (total, avail, swap) = meminfo();
+                    let (total, avail, swap, _) = meminfo();
                     let used = total.saturating_sub(avail);
                     let pct = total.checked_div(100).map_or(0, |_| {
                         used.saturating_mul(100).checked_div(total).unwrap_or(0)
                     });
                     state.resource_items = vec![
+                        ResourceItem {
+                            label: "CPU".into(),
+                            value: format!("{}%", cpu_percent_from_load()).into(),
+                            detail: "Sampled once for this view".into(),
+                            tone: "pass".into(),
+                        },
                         ResourceItem {
                             label: "Memory".into(),
                             value: format!("{pct}%").into(),
@@ -1665,7 +2681,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.overview = false;
                     state.view = "settings".to_string();
                     state.category = None;
-                    state.resource_items = scan_settings();
+                    state.settings_items = scan_settings();
+                }
+                "protections" => {
+                    state.overview = false;
+                    state.view = "protections".to_string();
+                    state.category = None;
                 }
                 "threats" => {
                     state.overview = false;
@@ -1676,6 +2697,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.overview = false;
                     state.view = "network".to_string();
                     state.category = None;
+                    refresh_connections_data(&mut state);
                 }
                 "vulnerabilities" => {
                     state.overview = false;
@@ -1696,6 +2718,59 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
         });
+    }
+
+    // Seed telemetry once so the dashboard has a real baseline before the
+    // throttled live sampler starts firing.
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        refresh_live(&ui, &mut state);
+        refresh_all(&ui, &state);
+    });
+    ui.set_window_maximized(ui.window().is_maximized());
+
+    // Some X11 window managers auto-maximize new windows when they first
+    // gain focus (the focus may arrive well after mapping). Restore the
+    // designed window size on that first focus, unless the user has already
+    // used our own maximize/restore control.
+    {
+        let weak = ui.as_weak();
+        let restore_timer = slint::Timer::default();
+        restore_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(200),
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    if app.window().is_maximized() {
+                        app.window().set_maximized(false);
+                    }
+                    app.set_window_maximized(app.window().is_maximized());
+                }
+            },
+        );
+        std::mem::forget(restore_timer);
+    }
+    {
+        let weak = ui.as_weak();
+        let mut restored_first_maximize = false;
+        let watch_timer = slint::Timer::default();
+        watch_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(250),
+            move || {
+                if restored_first_maximize || USER_WINDOW_ACTION.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Some(app) = weak.upgrade() {
+                    if app.window().is_maximized() {
+                        restored_first_maximize = true;
+                        app.window().set_maximized(false);
+                        app.set_window_maximized(false);
+                    }
+                }
+            },
+        );
+        std::mem::forget(watch_timer);
     }
 
     // Kick off a first scan immediately so the window is useful on launch.
