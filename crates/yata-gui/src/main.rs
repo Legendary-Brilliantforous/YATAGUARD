@@ -249,38 +249,7 @@ fn cpu_percent_from_load() -> u8 {
 }
 
 fn disk_usage() -> (u64, u64, u8) {
-    let Ok(out) = std::process::Command::new("df")
-        .args(["-Pk", "/"])
-        .env("LC_ALL", "C")
-        .output()
-    else {
-        return (0, 0, 0);
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let Some(line) = text.lines().nth(1) else {
-        return (0, 0, 0);
-    };
-    let fields: Vec<_> = line.split_whitespace().collect();
-    if fields.len() < 5 {
-        return (0, 0, 0);
-    }
-    let total = fields
-        .get(1)
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0)
-        / 1024
-        / 1024;
-    let used = fields
-        .get(2)
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0)
-        / 1024
-        / 1024;
-    let pct = fields
-        .get(4)
-        .and_then(|v| v.trim_end_matches('%').parse::<u8>().ok())
-        .unwrap_or(0);
-    (used, total, pct)
+    yata_core::util::disk_usage()
 }
 
 fn network_bytes() -> (u64, u64) {
@@ -722,38 +691,88 @@ fn scan_startup_items() -> Vec<StartupItem> {
     items
 }
 
-fn scan_updates() -> (Vec<UpdateItem>, String) {
-    let mut items = Vec::new();
-    if let Ok(out) = std::process::Command::new("apt-get")
-        .args(["--just-print", "upgrade"])
-        .env("LC_ALL", "C")
-        .output()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines().filter(|l| l.starts_with("Inst ")).take(80) {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 4 {
-                let name = parts[1];
-                let current = parts
-                    .get(2)
-                    .unwrap_or(&"unknown")
-                    .trim_matches(|c| c == '[' || c == ']');
-                let available = parts
-                    .get(3)
-                    .unwrap_or(&"unknown")
-                    .trim_matches(|c| c == '[' || c == ']');
-                items.push(UpdateItem {
-                    name: name.into(),
-                    current: current.into(),
-                    available: available.into(),
-                    status: if name.contains("security") || name.contains("linux") {
-                        "security"
-                    } else {
-                        "update"
-                    }
-                    .into(),
-                });
+fn installed_package_versions() -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    let Ok(text) = fs::read_to_string("/var/lib/dpkg/status") else {
+        return map;
+    };
+    let mut current: Option<(String, String)> = None;
+    for line in text.lines() {
+        if line.starts_with("Package:") {
+            if let Some((name, version)) = current.take() {
+                map.insert(name, version);
             }
+            let name = line.trim_start_matches("Package:").trim().to_string();
+            current = Some((name, String::new()));
+        } else if let Some((_, _version)) = current.as_mut() {
+            if let Some(rest) = line.strip_prefix("Status:") {
+                if rest.trim() == "install ok installed" {
+                    // keep version as parsed
+                }
+            }
+            if let Some(ver) = line.strip_prefix("Version:") {
+                if let Some((_, version_slot)) = current.as_mut() {
+                    *version_slot = ver.trim().to_string();
+                }
+            }
+        }
+    }
+    if let Some((name, version)) = current.take() {
+        map.insert(name, version);
+    }
+    map
+}
+
+fn candidate_package_versions() -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    if let Ok(entries) = fs::read_dir("/var/lib/apt/lists") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("Packages") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut name: Option<String> = None;
+            let mut version: Option<String> = None;
+            for line in text.lines() {
+                if line.starts_with("Package:") {
+                    name = Some(line.trim_start_matches("Package:").trim().to_string());
+                } else if line.starts_with("Version:") {
+                    version = Some(line.trim_start_matches("Version:").trim().to_string());
+                } else if line.trim().is_empty() {
+                    if let (Some(n), Some(v)) = (name.take(), version.take()) {
+                        map.insert(n, v);
+                    }
+                }
+            }
+            if let (Some(n), Some(v)) = (name, version) {
+                map.insert(n, v);
+            }
+        }
+    }
+    map
+}
+
+fn scan_updates() -> (Vec<UpdateItem>, String) {
+    let installed = installed_package_versions();
+    let candidates = candidate_package_versions();
+    let mut items = Vec::new();
+    for (name, available) in candidates {
+        let current = installed.get(&name).cloned().unwrap_or_else(|| "unknown".into());
+        if current != available {
+            items.push(UpdateItem {
+                name: name.clone().into(),
+                current: current.into(),
+                available: available.into(),
+                status: if name.contains("security") || name.contains("linux") {
+                    "security"
+                } else {
+                    "update"
+                }
+                .into(),
+            });
         }
     }
     let count = items.len();
@@ -1600,14 +1619,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "Shortens exposure to known vulnerabilities.",
         false,
     ),
-    (
-        "USB-901",
-        "USB device authorization policy",
-        "Devices",
-        "Checks whether a device authorization policy is in place before new USB devices are accepted.",
-        "Blocks rogue input and storage devices.",
-        false,
-    ),
 ];
 
 fn protection_items(report: Option<&ScanReport>) -> Vec<ProtectionItem> {
@@ -1704,53 +1715,119 @@ fn publish_protections(ui: &AppWindow, state: &State) {
     );
 }
 
-fn parse_ss_process(raw: &str) -> String {
-    if let Some(pos) = raw.find("((\"") {
-        let rest = &raw[pos + 3..];
-        let name = rest.split('"').next().unwrap_or("");
-        let pid = raw
-            .find("pid=")
-            .map(|p| {
-                raw[p + 4..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect::<String>()
-            })
-            .unwrap_or_default();
-        if !name.is_empty() {
-            if pid.is_empty() {
-                return name.to_string();
+
+
+fn state_from_proc_hex(code: &str) -> String {
+    match code {
+        "01" => "ESTAB".to_string(),
+        "02" | "03" | "04" | "05" => "ESTAB".to_string(),
+        "06" => "TIME-WAIT".to_string(),
+        "07" => "CLOSE".to_string(),
+        "08" => "CLOSE-WAIT".to_string(),
+        "09" => "LAST-ACK".to_string(),
+        "0A" => "LISTEN".to_string(),
+        "0B" => "CLOSE".to_string(),
+        "0C" => "ESTAB".to_string(),
+        _ => "OTHER".to_string(),
+    }
+}
+
+fn hex_to_ip_port(addr: &str) -> String {
+    // addr like "0100007F:1F40"
+    let parts: Vec<&str> = addr.split(':').collect();
+    if parts.len() != 2 {
+        return addr.to_string();
+    }
+    let ip_hex = parts[0];
+    let port_hex = parts[1];
+    if ip_hex.contains(':') {
+        // IPv6: [::1]:port or ::1:port
+        let inner = ip_hex.trim_start_matches('[').trim_end_matches(']');
+        let ip = inner.replace(':', "::");
+        return format!("{}:{}", ip, port_hex);
+    }
+    // IPv4: hex encodes 4 bytes
+    let bytes: Vec<u8> = (0..4)
+        .map(|i| u8::from_str_radix(&ip_hex[i * 2..i * 2 + 2], 16).unwrap_or(0))
+        .collect();
+    let ip = bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(".");
+    format!("{}:{}", ip, port_hex)
+}
+
+fn inode_process_map() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.chars().all(|c| c.is_ascii_digit()) || name.len() > 6 {
+                continue;
             }
-            return format!("{name} · pid {pid}");
+            let fd_dir = Path::new("/proc").join(&name).join("fd");
+            let Ok(listing) = fs::read_dir(&fd_dir) else {
+                continue;
+            };
+            for fd in listing.flatten() {
+                let Ok(target) = fs::read_link(fd.path()) else {
+                    continue;
+                };
+                let Some(target_str) = target.to_str() else {
+                    continue;
+                };
+                if target_str.starts_with("socket:[") {
+                    if let Some(inode) = target_str
+                        .trim_end_matches(']')
+                        .strip_prefix("socket:[")
+                    {
+                        map.insert(inode.to_string(), name.clone());
+                    }
+                }
+            }
         }
     }
-    "—".to_string()
+    map
 }
 
 fn scan_connections() -> Vec<ConnectionItem> {
-    let cancel = AtomicBool::new(false);
-    let out = yata_core::util::run("ss", &["-H", "-tunap"], Duration::from_secs(2), &cancel);
     let mut raw: Vec<(String, String, String, String, String)> = Vec::new();
-    for line in out.stdout.lines().take(180) {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 6 {
+    let inodes = inode_process_map();
+    for (file, is_udp) in [
+        ("/proc/net/tcp", false),
+        ("/proc/net/tcp6", false),
+        ("/proc/net/udp", true),
+        ("/proc/net/udp6", true),
+    ] {
+        let Ok(text) = fs::read_to_string(file) else {
             continue;
+        };
+        for line in text.lines().skip(1) {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 10 {
+                continue;
+            }
+            let local_hex = parts[1];
+            let remote_hex = parts[2];
+            let state_code = parts[3];
+            if state_code == "st" {
+                continue;
+            }
+            let proto = if is_udp { "UDP" } else { "TCP" }.to_string();
+            let state = state_from_proc_hex(state_code);
+            let local = hex_to_ip_port(local_hex);
+            let remote = hex_to_ip_port(remote_hex);
+            // process from socket inode
+            let process = {
+                let inode_field = parts[9];
+                let inode = inode_field.trim_end_matches(',').to_string();
+                inodes.get(&inode).cloned().unwrap_or_else(|| "—".to_string())
+            };
+            raw.push((proto, local, remote, state, process));
         }
-        let proto = parts[0].to_uppercase();
-        if proto != "TCP" && proto != "UDP" {
-            continue;
-        }
-        let state = parts[1].to_string();
-        let local = parts[4].to_string();
-        let remote = parts[5].to_string();
-        let process = parse_ss_process(&parts[6..].join(" "));
-        raw.push((proto, local, remote, state, process));
     }
     raw.sort_by_key(|(_, _, _, state, _)| match state.as_str() {
-        "ESTAB" | "ESTABLISHED" => 0,
+        "ESTAB" => 0,
         "LISTEN" => 1,
-        "UNCONN" => 2,
-        _ => 3,
+        "OTHER" => 3,
+        _ => 2,
     });
     raw.into_iter()
         .enumerate()

@@ -10,7 +10,6 @@ use crate::context::ScanContext;
 use crate::model::{Category, CheckMeta, CheckOutcome, Detail, Privilege, Severity, Status};
 use crate::util;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn truncate(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -23,89 +22,6 @@ fn truncate(text: &str, max: usize) -> String {
 
 fn sys(path: &Path) -> Option<String> {
     util::read_trim(path).filter(|s| !s.is_empty())
-}
-
-// ---------------------------------------------------------------------------
-// USB-901 USBGuard device authorization
-// ---------------------------------------------------------------------------
-
-crate::declare_check!(
-    UsbGuard,
-    run_usbguard,
-    CheckMeta {
-        id: "USB-901",
-        title: "USB device authorization policy",
-        category: Category::Devices,
-        severity: Severity::Medium,
-        privilege: Privilege::User,
-        why: "Without a device policy, anything plugged into a USB port is trusted immediately. A malicious cable or drive that pretends to be a keyboard can type commands before you have time to react; USBGuard makes new devices wait for approval.",
-        remediation: "Install USBGuard with `sudo apt install usbguard`, generate an initial policy with `sudo usbguard generate-policy > /etc/usbguard/rules.conf`, then enable the service with `sudo systemctl enable --now usbguard`. Keep a rescue path in mind before blocking ports wholesale.",
-        references: &["https://usbguard.github.io/"],
-        tags: &["usb", "usbguard", "badusb", "policy"],
-    }
-);
-
-fn run_usbguard(ctx: &ScanContext) -> CheckOutcome {
-    if !util::have("usbguard") {
-        return CheckOutcome {
-            status: Status::Warning,
-            summary: "USBGuard is not installed; new USB devices are trusted automatically".into(),
-            details: vec![Detail::new("USBGuard", "not installed")
-                .with_status(Status::Warning)
-                .with_note(
-                    "no approval policy for newly plugged keyboards, network adapters or drives",
-                )],
-            remediation: None,
-        };
-    }
-
-    let active = ctx.cmd_timeout(
-        "systemctl",
-        &["is-active", "usbguard"],
-        Duration::from_secs(2),
-    );
-    let is_active = active.ok() && active.stdout.trim() == "active";
-    let mut details = Vec::new();
-    let mut tally = Tally::default();
-    if is_active {
-        tally.record(Status::Pass);
-        details.push(Detail::new("usbguard.service", "active").with_status(Status::Pass));
-        let rules = ctx.cmd_timeout("usbguard", &["list-rules"], Duration::from_secs(2));
-        if rules.ok() {
-            let allow = rules.stdout.lines().filter(|l| l.contains("allow")).count();
-            let block = rules
-                .stdout
-                .lines()
-                .filter(|l| l.contains("block") || l.contains("reject"))
-                .count();
-            details.push(
-                Detail::new(
-                    "USBGuard rules",
-                    format!("{allow} allow, {block} block/reject"),
-                )
-                .with_status(Status::Info)
-                .with_note("review the policy with `sudo usbguard list-rules`"),
-            );
-        }
-    } else {
-        tally.record(Status::Warning);
-        details.push(
-            Detail::new("usbguard.service", "installed but not active")
-                .with_status(Status::Warning)
-                .with_note("enable it with `sudo systemctl enable --now usbguard`"),
-        );
-    }
-
-    CheckOutcome {
-        status: tally.status(),
-        summary: if is_active {
-            "USBGuard is active and reviewing new devices".into()
-        } else {
-            "USBGuard is installed but not running".into()
-        },
-        details,
-        remediation: None,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -122,10 +38,9 @@ crate::declare_check!(
         severity: Severity::High,
         privilege: Privilege::User,
         why: "A malicious USB device can present itself as a keyboard, a network card or a disk. Devices that expose both keyboard (HID) and mass-storage interfaces at once are the classic BadUSB / Rubber Ducky pattern and should not be trusted.",
-        remediation: "Unplug any device that exposes a keyboard together with storage unless you know exactly what it is. On a machine that handles sensitive data, use USBGuard (USB-901) to block new devices until approved and inspect them on an isolated system first. Legitimate USB keyboards, webcams, printers and modems are normal findings.",
+        remediation: "Unplug any device that exposes a keyboard together with storage unless you know exactly what it is. Inspect new devices on an isolated system first. Legitimate USB keyboards, webcams, printers and modems are normal findings.",
         references: &[
             "https://www.us-cert.gov/ncas/alerts/TA13-133A",
-            "https://usbguard.github.io/",
         ],
         tags: &["usb", "badusb", "keyboard", "hardware"],
     }

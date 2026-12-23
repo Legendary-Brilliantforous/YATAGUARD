@@ -102,8 +102,6 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         // Malware
         Box::new(malware::HiddenExecutables),
         Box::new(malware::MalwareProcesses),
-        Box::new(malware::ClamScan),
-        Box::new(malware::YaraScan),
         Box::new(malware::RansomwareIndicators),
         Box::new(malware::BloatwareTelemetry),
         // Exposure
@@ -128,7 +126,6 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(updates::AutoUpdates),
         Box::new(updates::PendingUpdates),
         Box::new(updates::SupportWindow),
-        Box::new(updates::MalwareScanner),
         Box::new(updates::Repositories),
         Box::new(updates::ClockSync),
         // Persistence
@@ -145,7 +142,6 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(network::DockerSocket),
         Box::new(network::RemoteDesktop),
         // Devices
-        Box::new(devices::UsbGuard),
         Box::new(devices::ConnectedUsb),
         Box::new(devices::RemovableMedia),
         Box::new(devices::UdevRules),
@@ -155,7 +151,6 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(integrity::SshHostKeys),
         Box::new(integrity::RootkitArtifacts),
         Box::new(integrity::TempExecutables),
-        Box::new(integrity::PackageIntegrity),
         Box::new(integrity::FilesystemErrorSignals),
         // Diagnostics
         Box::new(diagnostics::DiskSpace),

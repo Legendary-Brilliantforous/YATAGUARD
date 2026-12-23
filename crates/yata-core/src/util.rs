@@ -39,6 +39,25 @@ pub fn exists(path: impl AsRef<Path>) -> bool {
 }
 
 /// Read a sysctl by dotted name, e.g. `kernel.yama.ptrace_scope`.
+pub fn disk_usage() -> (u64, u64, u8) {
+    // Equivalent to `df -Pk /`: statfs on the root mount.
+    let root = Path::new("/");
+    let st = match rustix::fs::statfs(root) {
+        Ok(st) => st,
+        Err(_) => return (0, 0, 0),
+    };
+    let total_bytes = st.f_blocks * st.f_frsize as u64;
+    let free_bytes = st.f_bfree * st.f_frsize as u64;
+    let total = total_bytes / 1024 / 1024;
+    let used = total.saturating_sub(free_bytes / 1024 / 1024);
+    let pct = if total == 0 {
+        0
+    } else {
+        ((used * 100 / total) as u8).min(100)
+    };
+    (used, total, pct)
+}
+
 pub fn sysctl(key: &str) -> Option<String> {
     let path = format!("/proc/sys/{}", key.replace('.', "/"));
     read_trim(path)
