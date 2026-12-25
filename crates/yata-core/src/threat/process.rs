@@ -41,6 +41,32 @@ fn is_temp_location(path: &str) -> bool {
         || path.starts_with("/run/shm/")
 }
 
+/// Bun (and similar runtimes) drop JIT-compiled modules into /tmp as
+/// `.bun-<uid>-<hex>.so` / `.bun-<uid>-<hex>.node`. Those files are
+/// legitimate runtime artifacts, not injected executables.
+fn is_runtime_jit_temp(pathname: &str) -> bool {
+    let path = pathname.trim_end_matches(" (deleted)");
+    let Some(name) = path.rsplit('/').next() else {
+        return false;
+    };
+    let Some(stem) = name
+        .strip_suffix(".so")
+        .or_else(|| name.strip_suffix(".node"))
+    else {
+        return false;
+    };
+    let Some(rest) = stem.strip_prefix(".bun-") else {
+        return false;
+    };
+    let Some((uid, hex)) = rest.split_once('-') else {
+        return false;
+    };
+    !uid.is_empty()
+        && !hex.is_empty()
+        && uid.chars().all(|c| c.is_ascii_digit())
+        && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 fn is_writable_deleted_location(path: &str) -> bool {
     if is_temp_location(path) {
         return true;
@@ -234,7 +260,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                     || pathname.starts_with("/memfd:")
                     || pathname.contains(" (deleted)")
                         && is_writable_deleted_location(pathname.trim_end_matches(" (deleted)"));
-                if suspicious && mapped.insert(pathname.to_string()) {
+                if suspicious
+                    && !is_runtime_jit_temp(pathname)
+                    && mapped.insert(pathname.to_string())
+                {
                     push_proc_hit(
                         &mut scan.hits,
                         &mut seen,
@@ -266,4 +295,25 @@ pub fn preload_entries() -> Vec<String> {
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_runtime_jit_temp;
+
+    #[test]
+    fn runtime_jit_temp_names_are_recognized() {
+        assert!(is_runtime_jit_temp("/tmp/.bun-1000-1a2b3c4d.so"));
+        assert!(is_runtime_jit_temp("/tmp/.bun-1000-1a2b3c4d.node"));
+        assert!(is_runtime_jit_temp("/tmp/.bun-0-abcdef.so"));
+    }
+
+    #[test]
+    fn other_paths_are_not_runtime_jit_temps() {
+        assert!(!is_runtime_jit_temp("/tmp/malware.so"));
+        assert!(!is_runtime_jit_temp("/tmp/.bun-1000-.so"));
+        assert!(!is_runtime_jit_temp("/tmp/.bun-abc.so"));
+        assert!(!is_runtime_jit_temp("/usr/lib/libsomething.so"));
+        assert!(!is_runtime_jit_temp(""));
+    }
 }

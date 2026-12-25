@@ -60,13 +60,31 @@ all_checks() ──► engine::run_scan(checks, ctx, progress)
 Explicit remediation is a separate path:
 
 ```
-CLI fix <ID> / GUI Fix button ──► remediate::remediate(ID)
+CLI fix <ID> / GUI Fix button ──► fix_supported(ID) / fix_preview(ID)
                                           │
-                         pkexec / administrator confirmation
+                        review dialog ──► pkexec / administrator confirmation
                                           │
-                           narrowed fix ──► verification scan/result
+                       remediate_detailed(ID) ──► verification scan/result
 ```
+
+`remediate_detailed` returns a `FixOutcome` (`Fixed`, `PartiallyFixed`,
+`Unverified` or `Failed`) that the CLI prints as `[SUCCESS]`, `[PARTIAL]`,
+`[UNVERIFIED]` or `[ERROR]` and the GUI surfaces in its notice bar.
+
+Pending package updates are applied through a separate, explicitly confirmed
+path:
+
 ```
+GUI Update button / CLI update ──► system_update_preview()
+                                          │
+                     review dialog ──► pkexec / administrator confirmation
+                                          │
+                      apply_system_updates() ──► apt-get | dnf | pacman
+```
+
+The package-manager commands are the distribution's own; Yata Guard never runs
+them during a scan and never removes packages or replaces local configuration
+files.
 
 `run_scan` spawns at most **four** worker threads (or fewer on small machines)
 and hands out check indices through an atomic counter. Results are stored in a

@@ -32,9 +32,17 @@ accent and an eye-style logo; status colors come from the theme tokens.
   earns nothing, and informational/skipped checks are left out. A ≥ 90,
   B ≥ 80, C ≥ 70, D ≥ 60, otherwise F.
 * **Plain-language findings, with a Fix button.** Every check explains why it
-  matters and gives a concrete fix. Fixes that can be automated carry an
-  **Apply Automated Fix** button (GUI) or `yata-cli fix <ID>` (CLI); both ask
-  for confirmation and administrator rights before touching anything.
+  matters and gives a concrete fix. Only findings the remediation engine can
+  actually fix on this machine show a button, labelled for the action (e.g.
+  **Apply kernel hardening**). The GUI shows a review dialog before running it;
+  the CLI equivalent is `yata-cli fix <ID>`. Both require confirmation and
+  administrator rights before touching anything, and never apply a broad
+  upgrade from a single finding.
+* **Review & install updates.** Pending package updates can be installed from
+  the Updates and Vulnerabilities screens (or `yata-cli update`) through the
+  distribution's own package manager (`apt-get`, `dnf` or `pacman`). The exact
+  commands are shown in a confirmation dialog first and nothing is installed
+  during a scan.
 * **Quick and Deep scan profiles.** Both use the same native Rust threat
   engine and detect worms, viruses, trojans, spyware, ransomware, miners,
   webshells, droppers, backdoors and rootkit artifacts. **Quick scan** (the
@@ -105,6 +113,7 @@ yata-cli [scan] [OPTIONS]
 yata-cli list [--json]
 yata-cli explain <ID>
 yata-cli fix <ID>
+yata-cli update
 ```
 
 `scan` is the default when no command is given.
@@ -135,6 +144,7 @@ yata-cli scan --deep
 yata-cli scan --check MAL-807 --deep -v
 yata-cli explain EXP-1001
 yata-cli fix EXP-1001  # applies the kernel hardening fix (requires confirmation)
+yata-cli update        # review the package manager plan, authenticate, install updates
 ```
 
 ### Desktop app
@@ -205,11 +215,12 @@ headers installed.
   explicitly ask for with `--output`; the GUI writes only the report you
   export.
 * **Fixes are explicit, never automatic.** Automated remediation runs only
-  when you ask — `yata-cli fix <ID>` in the terminal, or the **Apply
-  Automated Fix** button next to a finding in the desktop app. A fix that
-  needs administrator rights goes through `pkexec` (the desktop authentication
-  dialog asks for your password). Fixes are idempotent: they append missing
-  settings rather than overwriting files you already have.
+  when you ask — `yata-cli fix <ID>` in the terminal, or the fix button next
+  to a finding in the desktop app, which opens a review dialog showing exactly
+  what will change before anything is touched. A fix that needs administrator
+  rights goes through `pkexec` (the desktop authentication dialog asks for
+  your password). Fixes are idempotent: they append missing settings rather
+  than overwriting files you already have.
 * **No automatic escalation for scans.** The CLI asks for `pkexec` only with
   `--elevated`. The GUI never asks for a password for scans; run it elevated
   yourself if you want privileged checks. When elevated through

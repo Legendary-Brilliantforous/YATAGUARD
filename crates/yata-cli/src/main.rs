@@ -30,8 +30,10 @@ enum Command {
     List(ListArgs),
     /// Explain why a check exists and how to remediate it
     Explain { id: String },
-    /// Apply automated hardening / fix for a security finding (e.g. EXP-1001)
+    /// Apply automated hardening / fix for a security finding
     Fix { id: String },
+    /// Apply pending system package updates through the distribution's package manager
+    Update,
 }
 
 #[derive(Args, Default)]
@@ -158,18 +160,19 @@ fn run(cli: Cli) -> Result<i32, String> {
         }
         Command::Fix { id } => {
             if !util::is_root() {
-                return reexec_fix(&id);
+                return reexec_root("fix", Some(&id));
             }
-            match yata_core::remediate(&id) {
-                Ok(msg) => {
-                    println!("[SUCCESS] {msg}");
-                    Ok(0)
-                }
-                Err(err) => {
-                    eprintln!("[ERROR] {err}");
-                    Ok(2)
-                }
+            let outcome = yata_core::remediate::remediate_detailed(&id);
+            report_outcome(&outcome);
+            Ok(exit_code_for(&outcome))
+        }
+        Command::Update => {
+            if !util::is_root() {
+                return reexec_root("update", None);
             }
+            let outcome = yata_core::remediate::apply_system_updates();
+            report_outcome(&outcome);
+            Ok(exit_code_for(&outcome))
         }
         Command::Scan(args) => {
             if args.elevated && !util::is_root() {
@@ -529,24 +532,44 @@ fn wrap_text(text: &str, width: usize, indent: usize) -> String {
     out
 }
 
-fn reexec_fix(id: &str) -> Result<i32, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let status = std::process::Command::new("pkexec")
-        .arg(&exe)
-        .arg("fix")
-        .arg(id)
-        .status()
-        .or_else(|_| {
-            std::process::Command::new("sudo")
-                .arg(&exe)
-                .arg("fix")
-                .arg(id)
-                .status()
-        })
-        .map_err(|e| format!("Failed to invoke pkexec/sudo for fix: {e}"))?;
-    if status.success() {
-        Ok(0)
+fn report_outcome(outcome: &yata_core::remediate::FixOutcome) {
+    use yata_core::remediate::FixStatus;
+    let tag = match outcome.status {
+        FixStatus::Fixed => "SUCCESS",
+        FixStatus::PartiallyFixed => "PARTIAL",
+        FixStatus::Unverified => "UNVERIFIED",
+        FixStatus::Failed => "ERROR",
+    };
+    let line = format!("[{tag}] {}", outcome.message);
+    if outcome.status == FixStatus::Failed {
+        eprintln!("{line}");
     } else {
-        Ok(1)
+        println!("{line}");
     }
+}
+
+fn exit_code_for(outcome: &yata_core::remediate::FixOutcome) -> i32 {
+    use yata_core::remediate::FixStatus;
+    match outcome.status {
+        FixStatus::Fixed | FixStatus::PartiallyFixed => 0,
+        FixStatus::Unverified => 1,
+        FixStatus::Failed => 2,
+    }
+}
+
+fn reexec_root(subcommand: &str, id: Option<&str>) -> Result<i32, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let run = |program: &str| {
+        let mut cmd = std::process::Command::new(program);
+        cmd.arg(&exe).arg(subcommand);
+        if let Some(id) = id {
+            cmd.arg(id);
+        }
+        cmd.status()
+    };
+    let status = run("pkexec")
+        .or_else(|_| run("sudo"))
+        .map_err(|e| format!("Failed to invoke pkexec/sudo for {subcommand}: {e}"))?;
+    let code = status.code().unwrap_or(1);
+    Ok(if status.success() { 0 } else { code.max(1) })
 }

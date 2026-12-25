@@ -373,6 +373,9 @@ fn root_specs(ctx: &ScanContext, skip_paths: &mut HashSet<PathBuf>) -> Vec<RootS
             ("/usr/sbin", 1),
             ("/bin", 1),
             ("/sbin", 1),
+            ("/etc/systemd/system", 4),
+            ("/run/systemd/system", 2),
+            ("/usr/lib/systemd/system", 2),
         ] {
             push_dir(&mut specs, &mut seen, PathBuf::from(dir), depth);
         }
@@ -384,6 +387,7 @@ fn root_specs(ctx: &ScanContext, skip_paths: &mut HashSet<PathBuf>) -> Vec<RootS
             ("/etc/cron.weekly", 2),
             ("/etc/cron.monthly", 2),
             ("/etc/init.d", 2),
+            ("/etc/systemd/system", 2),
             ("/etc/xdg/autostart", 2),
             ("/etc/profile.d", 2),
         ] {
@@ -596,6 +600,26 @@ mod tests {
 
     fn has(hits: &[ContentHit], class: ThreatClass) -> bool {
         hits.iter().any(|h| h.class == class)
+    }
+
+    #[test]
+    fn root_specs_include_systemd_unit_directories() {
+        let mut ctx = ScanContext::new(Duration::from_secs(5), Duration::from_secs(60));
+        ctx.set_deep(true);
+        let mut skip = HashSet::new();
+        let specs = root_specs(&ctx, &mut skip);
+        let paths: Vec<String> = specs
+            .iter()
+            .map(|s| s.path.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            paths.iter().any(|p| p.contains("/etc/systemd/system")),
+            "systemd unit directory missing from roots: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.contains("/run/systemd/system")),
+            "runtime systemd unit directory missing from roots: {paths:?}"
+        );
     }
 
     #[test]
