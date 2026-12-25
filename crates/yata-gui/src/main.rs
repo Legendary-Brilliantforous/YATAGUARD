@@ -507,6 +507,39 @@ fn gauge_arc(pct: u8, cx: f32, cy: f32, r: f32) -> String {
     )
 }
 
+fn segment_arc(start_pct: f32, end_pct: f32, cx: f32, cy: f32, r: f32) -> String {
+    let span = ((end_pct - start_pct) / 100.0).clamp(0.0, 1.0);
+    if span <= 0.0001 {
+        return String::new();
+    }
+    let start_angle = -std::f32::consts::FRAC_PI_2 + (start_pct / 100.0) * std::f32::consts::TAU;
+    if span >= 0.999 {
+        return format!(
+            "M {:.2} {:.2} A {:.2} {:.2} 0 1 1 {:.2} {:.2} A {:.2} {:.2} 0 1 1 {:.2} {:.2}",
+            cx,
+            cy + r * start_angle.sin(),
+            r,
+            r,
+            cx,
+            cy - r * start_angle.sin(),
+            r,
+            r,
+            cx,
+            cy + r * start_angle.sin()
+        );
+    }
+    let end_angle = -std::f32::consts::FRAC_PI_2 + (end_pct / 100.0) * std::f32::consts::TAU;
+    let x0 = cx + r * start_angle.cos();
+    let y0 = cy + r * start_angle.sin();
+    let x1 = cx + r * end_angle.cos();
+    let y1 = cy + r * end_angle.sin();
+    let large = if span > 0.5 { 1 } else { 0 };
+    format!(
+        "M {:.2} {:.2} A {:.2} {:.2} 0 {} 1 {:.2} {:.2}",
+        x0, y0, r, r, large, x1, y1
+    )
+}
+
 fn trim_history<T>(values: &mut Vec<T>) {
     if values.len() > HISTORY_LEN {
         let excess = values.len() - HISTORY_LEN;
@@ -760,7 +793,10 @@ fn scan_updates() -> (Vec<UpdateItem>, String) {
     let candidates = candidate_package_versions();
     let mut items = Vec::new();
     for (name, available) in candidates {
-        let current = installed.get(&name).cloned().unwrap_or_else(|| "unknown".into());
+        let current = installed
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| "unknown".into());
         if current != available {
             items.push(UpdateItem {
                 name: name.clone().into(),
@@ -1014,8 +1050,8 @@ fn refresh_page(ui: &AppWindow, state: &State) {
     let scanning = state.scanning();
     let (title, subtitle, view, active_category) = if state.view == "tasks" {
         (
-            "Task Manager".to_string(),
-            "Running applications, process health and resource use".to_string(),
+            "System Status".to_string(),
+            "Platform, resources, traffic, top processes and storage".to_string(),
             "tasks",
             "",
         )
@@ -1028,29 +1064,29 @@ fn refresh_page(ui: &AppWindow, state: &State) {
         )
     } else if state.view == "threats" {
         (
-            "Threats".to_string(),
-            "Recent suspicious findings and unresolved detections".to_string(),
+            "Threat Investigation".to_string(),
+            "Evidence-led review of open findings and related signals".to_string(),
             "threats",
             "",
         )
     } else if state.view == "network" {
         (
-            "Network Security".to_string(),
-            "Local services, listeners and network exposure".to_string(),
+            "Network Monitoring".to_string(),
+            "Active sockets, process context and interface traffic".to_string(),
             "network",
             "",
         )
     } else if state.view == "vulnerabilities" {
         (
             "Vulnerabilities".to_string(),
-            "Exposure, package and configuration findings".to_string(),
+            "Applicable package updates and local exposure findings".to_string(),
             "vulnerabilities",
             "",
         )
     } else if state.view == "quarantine" {
         (
             "Quarantine".to_string(),
-            "Isolated suspicious files and recovery controls".to_string(),
+            "Inventory and safety controls for isolated files".to_string(),
             "quarantine",
             "",
         )
@@ -1070,8 +1106,8 @@ fn refresh_page(ui: &AppWindow, state: &State) {
         )
     } else if state.view == "settings" {
         (
-            "System Settings".to_string(),
-            "Misconfiguration and kernel hardening review".to_string(),
+            "Settings".to_string(),
+            "Protection, updates, privacy and advanced kernel hardening".to_string(),
             "settings",
             "",
         )
@@ -1094,7 +1130,12 @@ fn refresh_page(ui: &AppWindow, state: &State) {
         } else {
             "Run a scan to inspect this machine — read-only, no changes made".to_string()
         };
-        ("Security overview".to_string(), subtitle, "overview", "")
+        (
+            "Global Command Center".to_string(),
+            subtitle,
+            "overview",
+            "",
+        )
     } else {
         let (label, blurb) = match state.category {
             Some(category) => (category.label().to_string(), category.blurb().to_string()),
@@ -1150,6 +1191,13 @@ fn refresh_summary(ui: &AppWindow, state: &State) {
         ui.set_skip_text("–".into());
         ui.set_info_text("–".into());
         ui.set_checks_trailing("".into());
+        ui.set_checks_text(state.metas.len().to_string().into());
+        ui.set_overview_fail_text("–".into());
+        ui.set_overview_other_text("–".into());
+        ui.set_overview_donut_pass("".into());
+        ui.set_overview_donut_warn("".into());
+        ui.set_overview_donut_fail("".into());
+        ui.set_overview_donut_other("".into());
         ui.set_hero_title("Your machine at a glance".into());
         ui.set_hero_blurb(
             "Yata Guard inspects this Linux machine with read-only checks. Findings have recommended fixes that run only after your confirmation."
@@ -1179,7 +1227,21 @@ fn refresh_summary(ui: &AppWindow, state: &State) {
     ui.set_fail_text(counts.fail.to_string().into());
     ui.set_skip_text(counts.skipped.to_string().into());
     ui.set_info_text(counts.info.to_string().into());
+    ui.set_checks_text(counts.total().to_string().into());
     ui.set_checks_trailing(format!("{} / {}", counts.pass, counts.total()).into());
+
+    let fail_total = counts.fail + counts.error;
+    let other_total = counts.skipped + counts.info;
+    ui.set_overview_fail_text(fail_total.to_string().into());
+    ui.set_overview_other_text(other_total.to_string().into());
+    let total_f = counts.total().max(1) as f32;
+    let pass_pct = counts.pass as f32 / total_f * 100.0;
+    let warn_pct = pass_pct + counts.warning as f32 / total_f * 100.0;
+    let fail_pct = warn_pct + fail_total as f32 / total_f * 100.0;
+    ui.set_overview_donut_pass(segment_arc(0.0, pass_pct, 60.0, 60.0, 42.0).into());
+    ui.set_overview_donut_warn(segment_arc(pass_pct, warn_pct, 60.0, 60.0, 42.0).into());
+    ui.set_overview_donut_fail(segment_arc(warn_pct, fail_pct, 60.0, 60.0, 42.0).into());
+    ui.set_overview_donut_other(segment_arc(fail_pct, 100.0, 60.0, 60.0, 42.0).into());
 
     let hero_title = match summary.grade {
         Grade::A => "Hardened and healthy",
@@ -1270,6 +1332,22 @@ fn refresh_selection(ui: &AppWindow, state: &State) {
         .into(),
     );
     ui.set_sel_skipped(check.outcome.status == Status::Skipped);
+
+    // Only offer an executable Fix button when the remediation engine has a
+    // real, supported fix for this check on this machine.
+    let fix_id: &str = meta.id;
+    let fix_supported = yata_core::remediate::fix_supported(fix_id);
+    ui.set_sel_fix_supported(fix_supported);
+    ui.set_sel_fix_label(
+        if fix_supported {
+            yata_core::remediate::fix_preview(fix_id)
+                .map(|p| p.label)
+                .unwrap_or_else(|| "Apply fix".into())
+        } else {
+            "Apply fix".into()
+        }
+        .into(),
+    );
 
     // Show the most serious evidence first, without disturbing ties.
     let mut details: Vec<&Detail> = check.outcome.details.iter().collect();
@@ -1693,6 +1771,17 @@ fn publish_protections(ui: &AppWindow, state: &State) {
     ui.set_protection_ready_count(ready.to_string().into());
     ui.set_protection_review_count(review.to_string().into());
     ui.set_protection_disabled_count(disabled.to_string().into());
+    let share = |n: usize| -> f32 {
+        if total == 0 {
+            0.0
+        } else {
+            (n as f32 / total as f32) * 100.0
+        }
+    };
+    ui.set_protection_active_share(share(active));
+    ui.set_protection_ready_share(share(ready));
+    ui.set_protection_review_share(share(review));
+    ui.set_protection_disabled_share(share(disabled));
     ui.set_protection_total_text(total.to_string().into());
     ui.set_protection_checks_text(state.metas.len().to_string().into());
     let (findings, critical) = state
@@ -1714,8 +1803,6 @@ fn publish_protections(ui: &AppWindow, state: &State) {
         .into(),
     );
 }
-
-
 
 fn state_from_proc_hex(code: &str) -> String {
     match code {
@@ -1750,7 +1837,11 @@ fn hex_to_ip_port(addr: &str) -> String {
     let bytes: Vec<u8> = (0..4)
         .map(|i| u8::from_str_radix(&ip_hex[i * 2..i * 2 + 2], 16).unwrap_or(0))
         .collect();
-    let ip = bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(".");
+    let ip = bytes
+        .iter()
+        .map(|b| b.to_string())
+        .collect::<Vec<_>>()
+        .join(".");
     format!("{}:{}", ip, port_hex)
 }
 
@@ -1774,10 +1865,7 @@ fn inode_process_map() -> HashMap<String, String> {
                     continue;
                 };
                 if target_str.starts_with("socket:[") {
-                    if let Some(inode) = target_str
-                        .trim_end_matches(']')
-                        .strip_prefix("socket:[")
-                    {
+                    if let Some(inode) = target_str.trim_end_matches(']').strip_prefix("socket:[") {
                         map.insert(inode.to_string(), name.clone());
                     }
                 }
@@ -1818,7 +1906,10 @@ fn scan_connections() -> Vec<ConnectionItem> {
             let process = {
                 let inode_field = parts[9];
                 let inode = inode_field.trim_end_matches(',').to_string();
-                inodes.get(&inode).cloned().unwrap_or_else(|| "—".to_string())
+                inodes
+                    .get(&inode)
+                    .cloned()
+                    .unwrap_or_else(|| "—".to_string())
             };
             raw.push((proto, local, remote, state, process));
         }
@@ -2055,6 +2146,25 @@ fn refresh_all(ui: &AppWindow, state: &State) {
         .count();
     ui.set_updates_total_count(updates_total.to_string().into());
     ui.set_updates_security_count(updates_security.to_string().into());
+    // The system update path (apt-get/dnf/pacman) exists, and there is
+    // something pending for the explicit install to act on.
+    ui.set_update_supported(
+        yata_core::remediate::system_update_preview().is_some() && updates_total > 0,
+    );
+    let vuln_update_preview: Vec<UpdateItem> = state.update_items.iter().take(8).cloned().collect();
+    let preview_count = vuln_update_preview.len();
+    ui.set_vuln_update_items(ModelRc::new(VecModel::from(vuln_update_preview)));
+    ui.set_vuln_updates_note(
+        if updates_total > preview_count {
+            format!(
+                "Showing first {} of {} pending updates · full list in System Updates",
+                preview_count, updates_total
+            )
+        } else {
+            "Explicit install confirmed; nothing runs without confirmation".to_string()
+        }
+        .into(),
+    );
 
     let priorities = state
         .report
@@ -2134,6 +2244,68 @@ fn show_notice(ui: &AppWindow, text: String) {
         if let Some(app) = weak.upgrade() {
             app.set_notice("".into());
         }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Rooted CLI helpers for the explicit fix and update actions
+// ---------------------------------------------------------------------------
+
+/// Path of the sibling `yata-cli` that ships next to this executable.
+fn cli_sibling_path() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("yata-guard"));
+    exe.parent()
+        .map(|p| p.join("yata-cli"))
+        .unwrap_or_else(|| PathBuf::from("yata-cli"))
+}
+
+/// Run the sibling `yata-cli` as root: directly when already root,
+/// otherwise via pkexec/sudo. Returns the captured output, or `None`
+/// when the elevation helper is missing.
+fn run_rooted_cli(subcommand: &str, arg: Option<&str>) -> Option<std::process::Output> {
+    let cli_path = cli_sibling_path();
+    if yata_core::util::is_root() {
+        let mut cmd = std::process::Command::new(&cli_path);
+        cmd.arg(subcommand);
+        if let Some(a) = arg {
+            cmd.arg(a);
+        }
+        cmd.output().ok()
+    } else {
+        let run_with = |program: &str| -> Option<std::process::Output> {
+            let mut cmd = std::process::Command::new(program);
+            cmd.arg(&cli_path).arg(subcommand);
+            if let Some(a) = arg {
+                cmd.arg(a);
+            }
+            cmd.output().ok()
+        };
+        run_with("pkexec").or_else(|| run_with("sudo"))
+    }
+}
+
+/// Combine the CLI's stdout and stderr for the UI notice.
+fn output_text(output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut text = stdout.trim_end().to_string();
+    if !stderr.trim().is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(stderr.trim());
+    }
+    text.trim().to_string()
+}
+
+/// Re-read the pending package update list and refresh the affected UI.
+fn refresh_updates_view(ui: &AppWindow) {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        let (items, summary) = scan_updates();
+        state.update_items = items;
+        state.system_update_summary = summary;
+        refresh_all(ui, &state);
     });
 }
 
@@ -2359,6 +2531,31 @@ fn main() -> Result<(), slint::PlatformError> {
         set_host(&ui, &state);
         refresh_all(&ui, &state);
     });
+
+    {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(50), move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_preload_outer_path("M 2 14 C 2 6 10 2 15 2 C 20 2 28 6 28 14 C 28 22 20 26 15 26 C 10 26 2 22 2 14 Z".into());
+                app.set_preload_tail_path("M 7 17 L 12 20".into());
+                app.set_preload_text_opacity(1.0);
+                app.set_preload_pupil_opacity(1.0);
+                app.set_preload_progress(1.0);
+            }
+        });
+        let weak2 = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(780), move || {
+            if let Some(app) = weak2.upgrade() {
+                app.set_preload_lifted(false);
+            }
+        });
+        let weak3 = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(1450), move || {
+            if let Some(app) = weak3.upgrade() {
+                app.set_preload_visible(false);
+            }
+        });
+    }
 
     {
         let weak = ui.as_weak();
@@ -2655,38 +2852,160 @@ fn main() -> Result<(), slint::PlatformError> {
         );
         std::mem::forget(live_timer);
     }
+    // Fix review: show the plan for the selected check before execution.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_fix_review(move |id: SharedString| {
+            let id = id.to_string();
+            if let Some(app) = weak.upgrade() {
+                match yata_core::remediate::fix_preview(&id) {
+                    Some(preview) => {
+                        let label = preview.label.clone();
+                        let body = preview.body();
+                        app.set_fix_confirm(true);
+                        app.set_pending_fix_id(id.clone().into());
+                        app.set_pending_fix_title(label.into());
+                        app.set_pending_fix_body(body.into());
+                    }
+                    None => {
+                        app.set_notice(format!("No automated fix is available for {id}.").into());
+                    }
+                }
+            }
+        });
+    }
+
+    // Update review: show the package-manager plan for the explicit install.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_update_review(move || {
+            if let Some(app) = weak.upgrade() {
+                match yata_core::remediate::system_update_preview() {
+                    Some(preview) => {
+                        app.set_update_confirm(true);
+                        app.set_update_confirm_title("Install pending system updates?".into());
+                        app.set_update_confirm_body(preview.body().into());
+                    }
+                    None => {
+                        app.set_notice(
+                            "No supported package manager found (apt-get, dnf or pacman).".into(),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    // Explicit fix execution. The fix may trigger an administrator
+    // authentication prompt, so it runs on a background thread and the
+    // result is reported back through the event loop.
     {
         let weak = ui.as_weak();
         ui.on_request_fix(move |id: SharedString| {
             let id = id.to_string();
-            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("yata-guard"));
-            let cli_path = exe.parent().map(|p| p.join("yata-cli")).unwrap_or_else(|| PathBuf::from("yata-cli"));
-            let status = std::process::Command::new("pkexec")
-                .arg(&cli_path)
-                .arg("fix")
-                .arg(&id)
-                .status()
-                .or_else(|_| {
-                    std::process::Command::new("sudo")
-                        .arg(&cli_path)
-                        .arg("fix")
-                        .arg(&id)
-                        .status()
-                });
             if let Some(app) = weak.upgrade() {
-                match status {
-                    Ok(s) if s.success() => {
-                        app.set_notice(format!("Fixed {id} successfully. Rescanning...").into());
-                        STATE.with(|st| {
-                            let mut state = st.borrow_mut();
-                            start_scan(&app, &mut state);
-                        });
-                    }
-                    _ => {
-                        app.set_notice(format!("Failed to apply fix for {id} (authentication cancelled or failed).").into());
-                    }
+                if app.get_action_busy() {
+                    app.set_notice("Another action is already running.".into());
+                    return;
                 }
+                app.set_action_busy(true);
             }
+            let id_for_thread = id.clone();
+            let weak2 = weak.clone();
+            std::thread::spawn(move || {
+                let output = run_rooted_cli("fix", Some(&id_for_thread));
+                let result = output.map(|o| (o.status.code(), output_text(&o)));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak2.upgrade() {
+                        app.set_action_busy(false);
+                        match result {
+                            Some((code, text)) => {
+                                if code == Some(0) || code == Some(1) {
+                                    let notice = if text.trim().is_empty() {
+                                        format!("Fix applied for {id}.")
+                                    } else {
+                                        format!("Fix applied for {id}. {text}")
+                                    };
+                                    app.set_notice(notice.into());
+                                    STATE.with(|st| {
+                                        let mut state = st.borrow_mut();
+                                        start_scan(&app, &mut state);
+                                    });
+                                } else {
+                                    let notice = if text.trim().is_empty() {
+                                        format!("Fix failed for {id}.")
+                                    } else {
+                                        format!("Fix failed for {id}. {text}")
+                                    };
+                                    app.set_notice(notice.into());
+                                }
+                            }
+                            None => {
+                                app.set_notice(
+                                    "Could not start yata-cli (pkexec/sudo missing?).".into(),
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // Explicit system update execution (distribution package manager).
+    {
+        let weak = ui.as_weak();
+        ui.on_request_update(move || {
+            if let Some(app) = weak.upgrade() {
+                if app.get_action_busy() {
+                    app.set_notice("Another action is already running.".into());
+                    return;
+                }
+                if !app.get_update_supported() {
+                    app.set_notice(
+                        "No pending updates to install or no supported package manager.".into(),
+                    );
+                    return;
+                }
+                app.set_action_busy(true);
+                app.set_updating(true);
+            }
+            let weak2 = weak.clone();
+            std::thread::spawn(move || {
+                let output = run_rooted_cli("update", None);
+                let result = output.map(|o| (o.status.code(), output_text(&o)));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak2.upgrade() {
+                        app.set_action_busy(false);
+                        app.set_updating(false);
+                        match result {
+                            Some((code, text)) => {
+                                if code == Some(0) || code == Some(1) {
+                                    let notice = if text.trim().is_empty() {
+                                        "System updates installed.".to_string()
+                                    } else {
+                                        text
+                                    };
+                                    app.set_notice(notice.into());
+                                    refresh_updates_view(&app);
+                                } else {
+                                    let notice = if text.trim().is_empty() {
+                                        "System update failed.".to_string()
+                                    } else {
+                                        format!("System update failed. {text}")
+                                    };
+                                    app.set_notice(notice.into());
+                                }
+                            }
+                            None => {
+                                app.set_notice(
+                                    "Could not start yata-cli (pkexec/sudo missing?).".into(),
+                                );
+                            }
+                        }
+                    }
+                });
+            });
         });
     }
 

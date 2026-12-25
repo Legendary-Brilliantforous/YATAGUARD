@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
 import { CheckItem, DetailItem, PriorityItem } from "model.slint";
 
 export component LogoMark inherits Rectangle {
@@ -91,15 +92,31 @@ export component Chip inherits Rectangle {
 
 export component PrimaryButton inherits Rectangle {
     in property <string> label;
+    in property <bool> usable: true;
     callback clicked();
     height: 34px;
     border-radius: 9px;
-    background: ta.pressed ? #168F70 : (ta.has-hover ? @linear-gradient(180deg, #86ECD1 0%, #20C997 100%) : @linear-gradient(180deg, #42B8D5 0%, #20C997 100%));
+    opacity: root.usable ? 1 : 0.45;
+    background: !root.usable ? #1D4F45 : (ta.pressed ? #168F70 : (ta.has-hover ? @linear-gradient(180deg, #86ECD1 0%, #20C997 100%) : @linear-gradient(180deg, #42B8D5 0%, #20C997 100%)));
     animate background { duration: 120ms; }
+    forward-focus: key-focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if (root.usable) { root.clicked(); } }
 
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+    key-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.usable;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
     HorizontalLayout {
         padding-left: 18px;
@@ -113,6 +130,11 @@ export component PrimaryButton inherits Rectangle {
             font-weight: 700;
             vertical-alignment: center;
         }
+    }
+    ta := TouchArea {
+        enabled: root.usable;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -128,11 +150,24 @@ export component GhostButton inherits Rectangle {
     background: ta.has-hover ? #FFFFFF0F : #FFFFFF07;
     opacity: root.usable ? 1 : 0.45;
     animate background { duration: 120ms; }
+    forward-focus: key-focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if (root.usable) { root.clicked(); } }
 
-    ta := TouchArea {
+    key-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
         enabled: root.usable;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
     HorizontalLayout {
         padding-left: 16px;
@@ -146,6 +181,11 @@ export component GhostButton inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
+    }
+    ta := TouchArea {
+        enabled: root.usable;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -348,6 +388,8 @@ export global Icons {
         if (kind == "scan") { return "M 8 1 L 14 3.2 L 14 8 C 14 12 8 15 8 15 C 8 15 2 12 2 8 L 2 3.2 Z M 5 8 L 7.2 10.2 L 11 5.8"; }
         if (kind == "threats") { return "M 8 1.5 L 15 14 L 1 14 Z M 8 6 L 8 10 M 8 12 L 8 12.4"; }
         if (kind == "network") { return "M 8 1 A 7 7 0 1 1 8 15 A 7 7 0 1 1 8 1 M 1 8 L 15 8 M 8 1 C 4 4.5 4 11.5 8 15 C 12 11.5 12 4.5 8 1"; }
+        if (kind == "download") { return "M 8 2 L 8 10.5 M 4.5 7 L 8 10.5 L 11.5 7 M 2.5 13.5 L 13.5 13.5"; }
+        if (kind == "upload") { return "M 8 14 L 8 5.5 M 4.5 9 L 8 5.5 L 11.5 9 M 2.5 2.5 L 13.5 2.5"; }
         if (kind == "vulnerabilities") { return "M 8 1.5 A 6.5 6.5 0 1 1 8 14.5 A 6.5 6.5 0 1 1 8 1.5 M 8 5 L 8 9 M 8 11.5 L 8 11.9"; }
         if (kind == "quarantine") { return "M 2 5 L 8 2 L 14 5 L 14 14 L 2 14 Z M 2 5 L 14 5 M 6 9 L 10 9"; }
         if (kind == "tasks") { return "M 2 3 L 14 3 M 2 8 L 14 8 M 2 13 L 14 13"; }
@@ -921,7 +963,6 @@ export component ToggleSwitch inherits Rectangle {
         width: 0;
         height: 0;
         enabled: root.usable;
-        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (event.text == Key.Space || event.text == Key.Return) {
                 root.toggled();
@@ -1039,10 +1080,10 @@ export component ConfirmDialog inherits FocusScope {
         }
     }
     Rectangle {
-        x: (parent.width - 448px) / 2;
-        y: (parent.height - 228px) / 2;
-        width: 448px;
-        height: 228px;
+        x: (parent.width - 500px) / 2;
+        y: (parent.height - 360px) / 2;
+        width: 500px;
+        height: 360px;
         border-radius: 14px;
         background: Theme.panel;
         border-width: 1px;
@@ -1084,13 +1125,17 @@ export component ConfirmDialog inherits FocusScope {
                     horizontal-stretch: 1;
                 }
             }
-            Text {
-                text: root.body;
-                color: Theme.dim;
-                font-family: "Inter";
-                font-size: 12.5px;
-                wrap: word-wrap;
+            ScrollView {
                 vertical-stretch: 1;
+                width: 100%;
+                Text {
+                    text: root.body;
+                    color: Theme.dim;
+                    font-family: "Inter";
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                    width: 100%;
+                }
             }
             HorizontalLayout {
                 alignment: end;
