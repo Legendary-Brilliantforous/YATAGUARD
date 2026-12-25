@@ -1,6 +1,6 @@
 # Check reference
 
-Yata Guard ships **54 security checks** in ten categories. Scans are read-only: every check only reads files, configuration and process state. Findings carry plain-language guidance, and supported fixes can be applied explicitly through the desktop app or `yata-cli fix <ID>`.
+Yata Guard ships **50 security checks** in ten categories. Scans are read-only: every check only reads files, configuration and process state. Findings carry plain-language guidance, and supported fixes can be applied explicitly through the desktop app or `yata-cli fix <ID>`.
 
 > This file is generated from the check registry. Regenerate it with `python3 scripts/gen-checks-doc.py` after changing a check.
 
@@ -10,10 +10,9 @@ Yata Guard ships **54 security checks** in ten categories. Scans are read-only: 
 | --- | --- | --- | --- | --- |
 | `MAL-801` | Hidden executables and scripts | Malware | High | normal user |
 | `MAL-802` | Malware and miner process indicators | Malware | Critical | normal user |
-| `MAL-803` | Signature scan of high-risk folders | Malware | High | normal user |
-| `MAL-804` | Pattern rules for high-risk files | Malware | High | normal user |
 | `MAL-805` | Ransomware notes and encrypted files | Malware | Critical | normal user |
 | `MAL-806` | Bloatware and telemetry services | Malware | Low | normal user |
+| `MAL-807` | Threat signature and deep behavior scan | Malware | Critical | normal user |
 | `EXP-1001` | Kernel attack-surface switches | Exposure | High | normal user |
 | `EXP-1002` | Polkit authorization rules | Exposure | High | administrator |
 | `EXP-1003` | Sensitive configuration permissions | Exposure | High | normal user |
@@ -32,7 +31,6 @@ Yata Guard ships **54 security checks** in ten categories. Scans are read-only: 
 | `UPD-301` | Automatic security updates | Updates | High | normal user |
 | `UPD-302` | Pending updates and reboot | Updates | High | normal user |
 | `UPD-303` | Operating system support window | Updates | Critical | normal user |
-| `UPD-304` | Malware scanner and signatures | Updates | Medium | normal user |
 | `UPD-305` | Package source trust | Updates | High | normal user |
 | `UPD-306` | Clock synchronization | Updates | Medium | normal user |
 | `PST-401` | Desktop autostart entries | Persistence | High | normal user |
@@ -46,7 +44,6 @@ Yata Guard ships **54 security checks** in ten categories. Scans are read-only: 
 | `NET-503` | DNS resolver configuration | Network | Low | normal user |
 | `NET-504` | Container runtime exposure | Network | Critical | normal user |
 | `NET-505` | Remote desktop services | Network | Medium | normal user |
-| `USB-901` | USB device authorization policy | Devices | Medium | normal user |
 | `USB-902` | Connected USB device inspection | Devices | High | normal user |
 | `USB-903` | Removable storage and mount options | Devices | Medium | normal user |
 | `USB-904` | udev rule integrity | Devices | High | normal user |
@@ -55,7 +52,6 @@ Yata Guard ships **54 security checks** in ten categories. Scans are read-only: 
 | `INT-603` | SSH key permissions | Integrity | High | normal user |
 | `INT-604` | Rootkit artifact locations | Integrity | Medium | normal user |
 | `INT-605` | Executables in temporary directories | Integrity | High | normal user |
-| `INT-606` | Package file integrity | Integrity | Critical | normal user |
 | `INT-607` | Filesystem and drive error signals | Integrity | Critical | normal user |
 | `DIA-701` | Disk space | Diagnostics | Medium | normal user |
 | `DIA-702` | Memory and swap pressure | Diagnostics | Low | normal user |
@@ -92,31 +88,6 @@ _Malware, bloatware and active threat indicators._
 - <https://attack.mitre.org/techniques/T1496/>
 - <https://www.cisa.gov/known-exploited-vulnerabilities-catalog>
 
-### `MAL-803` Signature scan of high-risk folders
-
-**Severity:** High · **Runs as:** normal user · **Tags:** `malware`, `clamav`, `signatures`, `antivirus`
-
-**Why it matters.** Signature engines catch known malware families that heuristics miss. A maintained signature scanner for temporary folders, shared memory and Downloads is a high-value quick pass.
-
-**Recommended fix.** If a signature scanner is missing, install a maintained package for your distribution, refresh its database, and rescan. If it reports a detection, isolate the file and do not open it; submit it only to a trusted malware analysis service.
-
-**References**
-
-- <https://docs.clamav.net/manual/Usage/Scanning.html>
-
-### `MAL-804` Pattern rules for high-risk files
-
-**Severity:** High · **Runs as:** normal user · **Tags:** `malware`, `yara`, `rules`, `signatures`
-
-**Why it matters.** Local byte and string rules can catch launcher scripts, webshells and loader stubs that broad signature databases may not list yet.
-
-**Recommended fix.** Install a local pattern-rule engine for your distribution and place reviewed `.yar`/`.yara` rule files in `/etc/yata-guard/rules` (or `~/.config/yata-guard/rules`). Review every rule pack before adding it.
-
-**References**
-
-- <https://virustotal.github.io/yara/>
-- <https://github.com/Yara-Rules/rules>
-
 ### `MAL-805` Ransomware notes and encrypted files
 
 **Severity:** Critical · **Runs as:** normal user · **Tags:** `ransomware`, `malware`, `files`, `encryption`
@@ -141,6 +112,19 @@ _Malware, bloatware and active threat indicators._
 
 - <https://wiki.ubuntu.com/Apport>
 - <https://manpages.ubuntu.com/manpages/noble/man8/whoopsie.8.html>
+
+### `MAL-807` Threat signature and deep behavior scan
+
+**Severity:** Critical · **Runs as:** normal user · **Tags:** `malware`, `signature`, `deep-scan`, `worm`, `spyware`, `trojan`, `virus`, `ransomware`
+
+**Why it matters.** Signature scanners only look for their own rules. Yata Guard's native engine inspects scripts, ELF/PE binaries, documents, archives, running processes and persistence for worms, viruses, trojans, spyware, ransomware, miners, webshells, droppers and rootkit artifacts. Quick mode checks high-risk locations; Deep mode recursively scans user files and writable system locations.
+
+**Recommended fix.** Treat a detection as hostile until proven otherwise: disconnect networking if active compromise is suspected, copy the file for analysis instead of executing it, remove unknown persistence entries and rotate credentials if spyware or a webshell was present.
+
+**References**
+
+- <https://attack.mitre.org/tactics/TA0003/>
+- <https://attack.mitre.org/techniques/T1059/>
 
 ## Exposure
 
@@ -380,18 +364,6 @@ _Patching, signatures and time._
 - <https://endoflife.date/ubuntu>
 - <https://endoflife.date/debian>
 
-### `UPD-304` Malware scanner and signatures
-
-**Severity:** Medium · **Runs as:** normal user · **Tags:** `clamav`, `malware`, `signatures`
-
-**Why it matters.** Linux malware is real, and a scanner is also a safety net when you share files with Windows machines. An outdated signature database is nearly useless.
-
-**Recommended fix.** Install a signature scanner for your distribution, refresh its database regularly, and scan downloads and shared folders. Choose a maintained package and review detections before removing files.
-
-**References**
-
-- <https://docs.clamav.net/>
-
 ### `UPD-305` Package source trust
 
 **Severity:** High · **Runs as:** normal user · **Tags:** `apt`, `gpg`, `repositories`
@@ -560,30 +532,17 @@ _Listening services and name resolution._
 
 _USB devices, removable media and udev rules._
 
-### `USB-901` USB device authorization policy
-
-**Severity:** Medium · **Runs as:** normal user · **Tags:** `usb`, `usbguard`, `badusb`, `policy`
-
-**Why it matters.** Without a device policy, anything plugged into a USB port is trusted immediately. A malicious cable or drive that pretends to be a keyboard can type commands before you have time to react; USBGuard makes new devices wait for approval.
-
-**Recommended fix.** Install USBGuard with `sudo apt install usbguard`, generate an initial policy with `sudo usbguard generate-policy > /etc/usbguard/rules.conf`, then enable the service with `sudo systemctl enable --now usbguard`. Keep a rescue path in mind before blocking ports wholesale.
-
-**References**
-
-- <https://usbguard.github.io/>
-
 ### `USB-902` Connected USB device inspection
 
 **Severity:** High · **Runs as:** normal user · **Tags:** `usb`, `badusb`, `keyboard`, `hardware`
 
 **Why it matters.** A malicious USB device can present itself as a keyboard, a network card or a disk. Devices that expose both keyboard (HID) and mass-storage interfaces at once are the classic BadUSB / Rubber Ducky pattern and should not be trusted.
 
-**Recommended fix.** Unplug any device that exposes a keyboard together with storage unless you know exactly what it is. On a machine that handles sensitive data, use USBGuard (USB-901) to block new devices until approved and inspect them on an isolated system first. Legitimate USB keyboards, webcams, printers and modems are normal findings.
+**Recommended fix.** Unplug any device that exposes a keyboard together with storage unless you know exactly what it is. Inspect new devices on an isolated system first. Legitimate USB keyboards, webcams, printers and modems are normal findings.
 
 **References**
 
 - <https://www.us-cert.gov/ncas/alerts/TA13-133A>
-- <https://usbguard.github.io/>
 
 ### `USB-903` Removable storage and mount options
 
@@ -674,18 +633,6 @@ _File permissions, corruption and tamper indicators._
 **References**
 
 - <https://man7.org/linux/man-pages/man5/hier.5.html>
-
-### `INT-606` Package file integrity
-
-**Severity:** Critical · **Runs as:** normal user · **Tags:** `packages`, `checksums`, `corruption`
-
-**Why it matters.** Installed files that differ from the package checksum or are missing mean the package database and disk disagree: possible tampering, bad downloads or half-written installs.
-
-**Recommended fix.** Compare against a clean snapshot or reinstall the affected package from the archive: `sudo apt install --reinstall <pkg>` (or your package manager's reinstall), then verify again. Do not edit package-owned files by hand; prefer config files managed by the package.
-
-**References**
-
-- <https://manpages.ubuntu.com/manpages/noble/man1/dpkg.1.html>
 
 ### `INT-607` Filesystem and drive error signals
 

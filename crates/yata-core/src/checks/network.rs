@@ -643,7 +643,6 @@ fn watched_domain(host: &str) -> bool {
         "google.com",
         "github.com",
         "githubusercontent.com",
-        "clamav.net",
         "bank",
         "paypal.com",
     ];

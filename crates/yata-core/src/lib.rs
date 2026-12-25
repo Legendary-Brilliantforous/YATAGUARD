@@ -16,6 +16,7 @@ pub mod context;
 pub mod engine;
 pub mod model;
 pub mod remediate;
+pub mod threat;
 pub mod util;
 
 pub use checks::all_checks;

@@ -38,7 +38,7 @@ pub fn exists(path: impl AsRef<Path>) -> bool {
     path.as_ref().exists()
 }
 
-/// Read a sysctl by dotted name, e.g. `kernel.yama.ptrace_scope`.
+/// Root filesystem usage in MiB: `(used, total, percent)`.
 pub fn disk_usage() -> (u64, u64, u8) {
     // Equivalent to `df -Pk /`: statfs on the root mount.
     let root = Path::new("/");
@@ -50,14 +50,15 @@ pub fn disk_usage() -> (u64, u64, u8) {
     let free_bytes = st.f_bfree * st.f_frsize as u64;
     let total = total_bytes / 1024 / 1024;
     let used = total.saturating_sub(free_bytes / 1024 / 1024);
-    let pct = if total == 0 {
-        0
-    } else {
-        ((used * 100 / total) as u8).min(100)
-    };
+    let pct = used
+        .saturating_mul(100)
+        .checked_div(total)
+        .map(|v| v.min(100) as u8)
+        .unwrap_or(0);
     (used, total, pct)
 }
 
+/// Read a sysctl by dotted name, e.g. `kernel.yama.ptrace_scope`.
 pub fn sysctl(key: &str) -> Option<String> {
     let path = format!("/proc/sys/{}", key.replace('.', "/"));
     read_trim(path)

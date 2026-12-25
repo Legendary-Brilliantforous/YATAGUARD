@@ -39,6 +39,7 @@ YataGuard/
 | `context` | `HostInfo` detection and `ScanContext`, the read-only environment handed to checks. Holds deadlines, cancellation flag, command budget and home directories. |
 | `engine` | Parallel runner, progress callbacks, cancellation fill-in, summary computation. |
 | `checks` | Ten security-domain modules, the registry and `declare_check!` macro. |
+| `threat` | Native read-only threat engine (`MAL-807`: file/container analysis, process/fileless inspection, built-in and local SHA-256/byte signature packs) used by both Quick and Deep scan modes. |
 | `remediate` | Explicit, idempotent fixes for supported check IDs. Remediation never runs automatically and requires administrator privileges for system changes. |
 | `util` | Capped file reads, sysctl access, `which`, file facts, mode strings, ISO 8601 formatting and the timeout-aware command runner. |
 
@@ -77,6 +78,10 @@ count and title to the window.
 ### Deadlines and cancellation
 
 * Each check gets a **10 second** deadline (`ScanContext::check_timeout`).
+  Selecting Deep mode (`ScanContext::set_deep(true)`, CLI `--deep`, GUI scan
+  toggle) grants checks a **50 second** budget so the deep threat walk can
+  inspect more files, while the overall scan deadline and cancellation still
+  apply. Quick mode restores the 10 second default.
 * The whole scan has an **overall deadline** (120 seconds by default; the CLI
   exposes `--timeout`).
 * The deadline is installed in a thread-local for the duration of the check, so
@@ -234,7 +239,7 @@ for scripts:
 | Limit | Value |
 | --- | --- |
 | Worker threads | `min(4, CPUs)` |
-| Per-check deadline | 10 s |
+| Per-check deadline | 10 s (50 s for the deep threat walk in Deep mode) |
 | Overall scan deadline | 120 s (CLI `--timeout`) |
 | External command timeout | 5 s (CLI/GUI), 4 s (library default) |
 | Command stdout / stderr cap | 512 KiB / 128 KiB |
@@ -243,11 +248,17 @@ for scripts:
 
 ## Known limits
 
-* Malware detection is heuristic plus optional engines: hidden executables,
-  known miner/botnet process signatures and ransomware naming conventions.
-  Signature and pattern-rule scanning run only when supported local engines are installed,
-  and package verification (dpkg --verify / debsums / rpm -Va) and drive
-  health (SMART) are likewise optional and degrade to informational checks.
+* Malware detection is a native Rust engine: process and `/proc` inspection
+  (including deleted binaries, `memfd` execution, `LD_PRELOAD` and executable
+  memory mappings), script and command-line heuristics, ELF/PE structure and
+  entropy checks, PDF/OLE/OOXML/RTF macro analysis, ZIP/JAR/TAR/gzip container
+  inspection, base64-payload analysis, built-in family signatures, pure-Rust
+  SHA-256 hashes and byte signatures, plus optional local signature packs.
+  Quick mode targets processes, persistence, temporary folders and common
+  download locations; Deep mode recursively walks user homes, writable system
+  locations and mounted volumes within a bounded file/byte budget. Neither
+  mode invokes an external scanner. Drive health (SMART) relies on kernel/
+  sysfs signals and degrades to informational when unavailable.
 * No background daemon or real-time monitoring; scans are on demand.
 * Remediation is opt-in and idempotent. No fix runs automatically; privileged
   fixes require confirmation and administrator authentication.

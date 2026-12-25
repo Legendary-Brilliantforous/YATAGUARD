@@ -1959,7 +1959,7 @@ fn publish_connections(ui: &AppWindow, state: &State) {
     ui.set_net_total_count(state.connections.len().to_string().into());
     ui.set_net_connection_summary(
         format!(
-            "{} total · {} listening · {} established · source: ss -tunap",
+            "{} total · {} listening · {} established · source: /proc/net",
             state.connections.len(),
             listening,
             active
@@ -2160,6 +2160,7 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
         Duration::from_secs(OVERALL_TIMEOUT_SECS),
     );
     ctx.cancel = cancel;
+    ctx.set_deep(ui.get_deep());
     let weak = ui.as_weak();
 
     let spawned = std::thread::Builder::new()

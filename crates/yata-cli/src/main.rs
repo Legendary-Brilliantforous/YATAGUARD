@@ -60,6 +60,10 @@ struct ScanArgs {
     /// Overall scan budget in seconds
     #[arg(long, default_value_t = 120)]
     timeout: u64,
+    /// Use Deep scan: exhaustive recursive file, archive, document, process
+    /// and persistence inspection for malware. Omit for the quick scan.
+    #[arg(long)]
+    deep: bool,
 }
 
 #[derive(Args)]
@@ -192,6 +196,9 @@ fn reexec_elevated(args: &ScanArgs) -> Result<i32, String> {
     if args.no_color {
         cmd.arg("--no-color");
     }
+    if args.deep {
+        cmd.arg("--deep");
+    }
     if let Some(category) = &args.category {
         cmd.arg("--category").arg(category);
     }
@@ -239,6 +246,7 @@ fn run_scan_cli(args: ScanArgs) -> Result<i32, String> {
         Duration::from_secs(args.timeout.max(5)),
     );
     ctx.verbose = args.verbose;
+    ctx.set_deep(args.deep);
     let report = run_scan(&selected, &ctx, None);
 
     if let Some(path) = &args.output {

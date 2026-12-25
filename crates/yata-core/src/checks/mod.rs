@@ -104,6 +104,7 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(malware::MalwareProcesses),
         Box::new(malware::RansomwareIndicators),
         Box::new(malware::BloatwareTelemetry),
+        Box::new(malware::DeepThreatScan),
         // Exposure
         Box::new(exposure::AttackSurface),
         Box::new(exposure::PolkitRules),

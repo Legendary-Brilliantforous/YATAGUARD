@@ -175,6 +175,7 @@ pub struct ScanContext {
     pub host: HostInfo,
     pub root: bool,
     pub verbose: bool,
+    pub deep: bool,
     pub cancel: Arc<AtomicBool>,
     pub overall_deadline: Instant,
     pub command_timeout: Duration,
@@ -190,12 +191,21 @@ impl ScanContext {
             host,
             root,
             verbose: false,
+            deep: false,
             cancel: Arc::new(AtomicBool::new(false)),
             overall_deadline: Instant::now() + overall_timeout,
             command_timeout,
             check_timeout: Duration::from_secs(10),
             homes: collect_homes(root),
         }
+    }
+
+    /// Select the scan profile. Quick mode is the default; Deep mode grants
+    /// the content inspection check a larger per-check budget while keeping
+    /// the overall scan deadline and cancellation controls intact.
+    pub fn set_deep(&mut self, deep: bool) {
+        self.deep = deep;
+        self.check_timeout = Duration::from_secs(if deep { 50 } else { 10 });
     }
 
     pub fn cancelled(&self) -> bool {

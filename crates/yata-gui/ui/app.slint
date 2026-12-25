@@ -149,6 +149,7 @@ export component AppWindow inherits Window {
     // ---- State driven from Rust -------------------------------------------
     in-out property <bool> window-maximized: false;
     in-out property <bool> scanning: false;
+    in-out property <bool> deep: false;
     in-out property <bool> has-report: false;
     in-out property <string> view: "overview";
     in-out property <string> active-category: "";
@@ -587,6 +588,35 @@ export component AppWindow inherits Window {
                     if !root.scanning : PrimaryButton {
                         label: root.has-report ? "Rescan" : "Run scan";
                         clicked => { root.request-scan(); }
+                    }
+                    // Scan profile toggle: Quick scan checks high-risk locations;
+                    // Deep scan recursively inspects user files, archives and
+                    // system locations with the native threat engine.
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: root.deep ? #20C99722 : #FFFFFF08;
+                        border-width: 1px;
+                        border-color: root.deep ? Theme.accent : Theme.line;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            alignment: center;
+                            ToggleSwitch {
+                                checked: root.deep;
+                                usable: !root.scanning;
+                                accessible-name: "Deep scan";
+                                toggled => { root.deep = !root.deep; }
+                            }
+                            Text {
+                                text: root.deep ? "Deep scan" : "Quick scan";
+                                color: root.deep ? Theme.accent : Theme.dim;
+                                font-family: "Inter";
+                                font-size: 10.5px;
+                                font-weight: 600;
+                            }
+                        }
                     }
                 }
             }
@@ -1587,7 +1617,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 10px;
                                 StatTile { label: "ACTIVE CONNECTIONS"; value: root.net-active-count; detail: root.net-listen-count + " listening sockets"; accent: Theme.green; }
-                                StatTile { label: "SOCKETS TOTAL"; value: root.net-total-count; detail: "Source: ss -tunap"; accent: Theme.blue; }
+                                StatTile { label: "SOCKETS TOTAL"; value: root.net-total-count; detail: "Source: /proc/net"; accent: Theme.blue; }
                                 StatTile { label: "DATA IN"; value: root.network-recv; detail: root.net-recv-total + " since boot"; accent: Theme.blue; }
                                 StatTile { label: "DATA OUT"; value: root.network-sent; detail: root.net-sent-total + " since boot"; accent: Theme.pink; }
                             }

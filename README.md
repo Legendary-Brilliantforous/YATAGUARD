@@ -23,7 +23,7 @@ accent and an eye-style logo; status colors come from the theme tokens.
 
 ## What it does
 
-* **54 security checks** in ten categories: Malware, Exposure, System,
+* **50 security checks** in ten categories: Malware, Exposure, System,
   Access, Updates, Persistence, Network, Devices, Integrity, Diagnostics.
   Scans are read-only; supported fixes are explicit and confirmed.
   See [`docs/CHECKS.md`](docs/CHECKS.md) for the full reference.
@@ -35,8 +35,25 @@ accent and an eye-style logo; status colors come from the theme tokens.
   matters and gives a concrete fix. Fixes that can be automated carry an
   **Apply Automated Fix** button (GUI) or `yata-cli fix <ID>` (CLI); both ask
   for confirmation and administrator rights before touching anything.
-* **Bounded work.** At most 4 worker threads, 10 s per check, 120 s per scan,
-  capped file reads, subprocess timeouts and cooperative cancellation.
+* **Quick and Deep scan profiles.** Both use the same native Rust threat
+  engine and detect worms, viruses, trojans, spyware, ransomware, miners,
+  webshells, droppers, backdoors and rootkit artifacts. **Quick scan** (the
+  default) inspects running processes, startup/persistence scripts,
+  autostart entries, temporary folders, SSH configuration and the top levels
+  of Downloads, Desktop and Documents. **Deep scan** recursively walks user
+  homes, writable system locations, mounted volumes and archive/document
+  containers, with a larger per-check budget. Enable it in the desktop
+  toolbar or pass `--deep` to `yata-cli scan`. Both modes are read-only.
+* **Native detection, no external scanner.** ELF/PE structure checks, script
+  and command-line heuristics, PDF/OLE/RTF/OOXML macro analysis, ZIP/JAR/TAR
+  and gzip container inspection, base64-payload analysis, pure-Rust SHA-256
+  hash matching, byte signatures and optional local signature packs
+  (`/etc/yata-guard/signatures.conf` or
+  `~/.config/yata-guard/signatures.conf`). No third-party scanner or shell
+  command is invoked by scans.
+* **Bounded work.** At most 4 worker threads, 10 s per check (50 s for the
+  deep threat-inspection check in Deep mode), 120 s per scan, capped file
+  reads, subprocess timeouts and cooperative cancellation.
 * **Two front ends, one report.** A Slint desktop app for the overview and a
   clap-based CLI for scripts and servers. Both produce the same JSON schema.
 * **No network, no telemetry.** Checks only read local files, `/proc`,
@@ -48,18 +65,20 @@ accent and an eye-style logo; status colors come from the theme tokens.
 ### New threat domains in this milestone
 
 * **Malware (MAL-8xx)** — hidden executables/scripts in user-writable
-  locations, crypto-miner/botnet process signatures, ransomware notes and
-  encrypted-file names, bloatware/telemetry services and packages, plus
-  optional maintained signature-rule scanning.
+  locations, actively inspected processes for miners/botnets/fileless and
+  deleted-binary execution, LD_PRELOAD and executable-memory-map injection,
+  ransomware notes and encrypted-file names, bloatware/telemetry services and
+  packages, plus the native threat signature and deep behavior scan
+  (`MAL-807`).
 * **Exposure (EXP-10xx)** — kernel attack-surface switches (user namespaces,
   userfaultfd, io_uring), polkit rules and sensitive `/etc` ownership/mode
   auditing.
-* **Devices (USB-9xx)** — USBGuard policy, connected USB devices (keyboard +
-  storage composite detection), removable storage mount hardening and udev
-  rule integrity.
-* **Integrity (INT-60x/61x)** — package verification (`dpkg --verify`,
-  debsums, rpm) and filesystem/drive error signals (ext counters, SMART,
-  kernel I/O messages).
+* **Devices (USB-9xx)** — connected USB devices (keyboard + storage composite
+  detection), removable storage mount hardening and udev rule integrity.
+* **Integrity (INT-60x)** — SUID/SGID and world-writable filesystem paths,
+  SSH key permissions, rootkit artifact locations, executables staged in
+  temporary directories, and filesystem/drive error signals (ext counters,
+  SMART, kernel I/O messages).
 
 ## Quick start
 
@@ -99,6 +118,7 @@ yata-cli fix <ID>
 | `-v`, `--verbose` | Show evidence rows for every check, not just problem checks |
 | `--no-color` | Disable ANSI colors (also honors `NO_COLOR` and non-TTY stdout) |
 | `-o`, `--output <FILE>` | Also write the JSON report to a file |
+| `--deep` | Deep scan: recursively inspect user files, archives, documents and writable system locations with the native threat engine |
 | `--timeout <SECONDS>` | Overall scan budget (default 120) |
 
 Exit codes: `0` clean (no warnings or failures), `1` review or error (warnings,
@@ -111,6 +131,8 @@ yata-cli scan --category access
 yata-cli scan --check SYS-101 --check ACC-201 -v
 yata-cli scan --json -o report.json
 yata-cli scan --elevated
+yata-cli scan --deep
+yata-cli scan --check MAL-807 --deep -v
 yata-cli explain EXP-1001
 yata-cli fix EXP-1001  # applies the kernel hardening fix (requires confirmation)
 ```
@@ -198,15 +220,16 @@ headers installed.
   service), produces a `skipped` outcome explained in the report rather than a
   pass.
 * **Bounded commands.** External commands (`systemctl`, `apt`, `ufw`,
-  `ss`-adjacent `/proc` reads, etc.) run with output caps and are killed on
+  `/proc` and `/sys` reads, etc.) run with output caps and are killed on
   timeout. Where possible checks read `/proc`, `/sys` and config files
-  directly instead of spawning tools.
+  directly instead of spawning tools. The threat engine never spawns an
+  external scanner.
 
 ## Repository layout
 
 ```
 crates/
-  yata-core/    scan engine, 54 checks, remediation registry, report schema, I/O helpers
+  yata-core/    scan engine, 50 checks, remediation registry, report schema, I/O helpers
   yata-cli/     terminal front end (clap)
   yata-gui/     desktop front end (Slint 1.19)
 docs/
