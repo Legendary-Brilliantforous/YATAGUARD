@@ -15,6 +15,7 @@ pub mod checks;
 pub mod context;
 pub mod engine;
 pub mod model;
+pub mod quarantine;
 pub mod remediate;
 pub mod startup;
 pub mod threat;

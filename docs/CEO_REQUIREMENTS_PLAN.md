@@ -1,0 +1,86 @@
+# CEO Master Directive — phased implementation plan
+
+Scope: every CEO-measured item from the master directive, except the
+optional AI assistant. The Vulnerability Center uses a **local CVE/advisory
+database** (a data file the CEO will provide); until that file exists, the
+Vulnerability Center must honestly show "no local CVE database" rather than
+fabricate data.
+
+Phasing follows the master directive's delivery sequence:
+Phase 2 → Phase 3 → Phase 4 → Phase 5 → Phase 6. The user confirmed a
+single combined pass ordered by priority (see "Priority order" below).
+
+## Priority order (single combined pass)
+1. **Quarantine** — real inventory, per-item actions (inspect, restore,
+   permanent delete), re-evaluate before restore, audited.
+2. **Threat Investigation** — graph-first process view with metadata,
+   evidence, timeline; facts vs interpretation.
+3. **Vulnerability Center** — requires the local CVE database (to be
+   provided); applicable CVEs only, installed/fixed versions, advisory
+   source, filters.
+4. **Network monitoring** — live connections, traffic trend, top
+   processes, connection selection.
+5. **System Health gauges** — CPU/memory/disk/service status, Yata Guard's
+   own resource use, throttled sampling.
+6. **Activity logs** — searchable/filterable event history.
+7. **Application Control** — only controls backed by an existing policy
+   mechanism; unknown applications are not malicious.
+
+## Phase 2 — Overview command centre
+Already largely present. Required refinements:
+- Every chart/table must be backed by real measured data, with time range,
+  units, source and last-update labels.
+- Quick actions must explain why an action is unavailable.
+- Protection/service state must show a reason; last scan and summary must be
+  real.
+
+## Phase 3 — Threat Center / detection detail + Quarantine + safe action dialogs
+- **Threat Investigation** (`threats` view): graph-first view over real
+  process evidence (from `MAL-802` / threat-engine process hits and file
+  findings). Selecting a node reveals process metadata (PID, parent, user,
+  exe path, command line), evidence list, timeline, related events, and the
+  check's scope/action/next step. Findings must separate observed facts from
+  interpretation; never label a process malicious solely because it appears
+  in a graph.
+- **Quarantine**: a real user-writable quarantine store
+  (`$XDG_DATA_HOME/yata-guard/quarantine`, or
+  `$HOME/.local/share/yata-guard/quarantine`). Quarantined items record
+  detection reason, original location, stored copy, timestamp and status.
+  Inspect, restore and permanently delete stay separate actions; restore is
+  refused while the original path still exists (re-evaluation); permanent
+  delete removes the stored copy and the record. Every action is appended
+  to an `audit.jsonl` log. The core store is implemented in
+  `crates/yata-core/src/quarantine.rs` (list, quarantine, restore, delete,
+  with unit tests); the Quarantine workspace UI wiring is still to be built.
+
+## Phase 4 — Network Security + Application Control + Activity Logs/Reports
+- **Network** (`network` view): active connections from `/proc/net/tcp` and
+  `/proc/net/tcp6` (throttled sampling), inbound/outbound traffic from
+  `/proc/net/dev` with trend, top processes per connection (inode → PID via
+  `/proc/<pid>/fd`). Selecting a connection reveals destination, protocol,
+  ports, direction, timestamps, related events and why it may be unusual.
+  No blocking or covert interception unless a real integration exists.
+- **Activity logs**: searchable, filterable event history (scan, fix,
+  update, quarantine, startup actions) with date range, severity, source,
+  event type, and links to the related record.
+- **Application control**: only controls backed by an existing policy
+  mechanism; unknown applications must not be treated as malicious.
+
+## Phase 5 — System Health + Vulnerability Center
+- **System Health** (`settings` resource area or its own view): CPU, memory,
+  disk, service status and diagnostic advisories; Yata Guard's own resource
+  use shown separately; throttled sampling.
+- **Vulnerability Center**: uses the local CVE/advisory database (to be
+  provided by the CEO). Show only vulnerabilities applicable to installed
+  software; identify advisory source and installed/fixed versions. Filters,
+  grouping by package, severity, age/status. Package remediation preview
+  before invoking the trusted package manager.
+
+## Phase 6 — Background startup consent, desktop alerts, service health
+- Startup consent flow (already present), desktop notifications for
+  evidence-backed events (rate-limited, user settings respected), and honest
+  service state (active/stopped/degraded/permission-limited).
+
+## Out of scope for now
+- Optional AI assistant (phase 7, optional).
+- External/online CVE data (the local database file is required).
