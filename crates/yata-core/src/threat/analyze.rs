@@ -146,6 +146,7 @@ pub fn is_candidate(path: &Path, prefix: &[u8]) -> bool {
         || ARCHIVE_EXTS.contains(&ext.as_str())
         || is_script_name(&name)
         || (prefix.len() >= 262 && &prefix[257..262] == b"ustar")
+        || is_persistence_file(&path_str)
 }
 
 fn double_extension(name: &str) -> Option<String> {
@@ -267,6 +268,10 @@ fn analyze_inner(
         signatures::scan_hash_signatures(bytes, custom, hits);
     }
 
+    if is_persistence_file(path) && !looks_binary(bytes) {
+        analyze_persistence(bytes, hits);
+    }
+
     if is_elf(bytes) {
         analyze_elf(path, bytes, allow_binary_rules, hits);
     } else if is_pe(bytes) {
@@ -287,6 +292,86 @@ fn analyze_inner(
         || (depth == 0 && is_executable_text_file(path) && !looks_binary(bytes))
     {
         analyze_script(path, bytes, deep, custom, hits, depth);
+    }
+}
+
+/// True for files that define or run commands: systemd units and user units,
+/// .desktop autostart entries, cron/init scripts and shell startup files.
+fn is_persistence_file(path: &str) -> bool {
+    let path_lower = path.to_ascii_lowercase();
+    let name = file_name_lower(path);
+    let ext = extension_lower(path);
+    if matches!(
+        ext.as_str(),
+        "service" | "timer" | "socket" | "path" | "desktop"
+    ) {
+        return true;
+    }
+    if matches!(name.as_str(), "rc.local" | "crontab") {
+        return true;
+    }
+    if path_lower.contains("/cron")
+        || path_lower.contains("/init.d/")
+        || path_lower.contains("/etc/systemd/")
+        || path_lower.contains("/etc/xdg/autostart")
+    {
+        return true;
+    }
+    false
+}
+
+fn downloads_and_executes(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    let downloads = l.contains("curl ") || l.contains("wget ");
+    let pipes = l.contains("| sh")
+        || l.contains("| bash")
+        || l.contains("|sh")
+        || l.contains("|bash")
+        || l.contains("sh -c")
+        || l.contains("bash -c");
+    let base64_pipe = l.contains("base64") && (l.contains("| sh") || l.contains("| bash"));
+    downloads && (pipes || base64_pipe)
+}
+
+fn persistence_has_temp_path(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.contains("/tmp/")
+        || l.contains("/var/tmp/")
+        || l.contains("/dev/shm/")
+        || l.contains("/run/shm/")
+}
+
+/// Scan systemd units, desktop entries and cron/init scripts for command
+/// lines that download-and-execute or run programs from temporary storage.
+fn analyze_persistence(bytes: &[u8], hits: &mut Vec<ContentHit>) {
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if downloads_and_executes(line) {
+            merge_hit(
+                hits,
+                ContentHit::new(
+                    "persistence-download-exec",
+                    ThreatClass::Trojan,
+                    Severity::Critical,
+                    "persistence file downloads and pipes a payload into a shell",
+                ),
+            );
+        }
+        if persistence_has_temp_path(line) {
+            merge_hit(
+                hits,
+                ContentHit::new(
+                    "persistence-temp-exec",
+                    ThreatClass::Trojan,
+                    Severity::High,
+                    "persistence command line runs a program from temporary storage",
+                ),
+            );
+        }
     }
 }
 
@@ -430,6 +515,19 @@ fn analyze_elf(path: &str, bytes: &[u8], allow_binary_rules: bool, hits: &mut Ve
                     ThreatClass::Trojan,
                     Severity::Medium,
                     "executable binary stored in a temporary directory",
+                ),
+            );
+        }
+        if !path.contains('!') && is_temp_path(path) && bytes.len() >= 20 && bytes[16] == 3 {
+            // e_type == ET_DYN (3) is a shared object; non-executable shared
+            // objects in /tmp are still suspicious (preload-style staging).
+            merge_hit(
+                hits,
+                ContentHit::new(
+                    "elf-shared-in-temp",
+                    ThreatClass::Trojan,
+                    Severity::Medium,
+                    "shared object stored in a temporary directory",
                 ),
             );
         }

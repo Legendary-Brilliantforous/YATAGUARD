@@ -39,7 +39,7 @@ YataGuard/
 | `context` | `HostInfo` detection and `ScanContext`, the read-only environment handed to checks. Holds deadlines, cancellation flag, command budget and home directories. |
 | `engine` | Parallel runner, progress callbacks, cancellation fill-in, summary computation. |
 | `checks` | Ten security-domain modules, the registry and `declare_check!` macro. |
-| `threat` | Native read-only threat engine (`MAL-807`: file/container analysis, process/fileless inspection, built-in and local SHA-256/byte signature packs) used by both Quick and Deep scan modes. |
+| `threat` | Native read-only threat engine (`MAL-807`: file/container analysis, process/fileless inspection, built-in and local SHA-256/byte signature packs, persistence definition analysis) used by both Quick and Deep scan modes. |
 | `remediate` | Explicit, idempotent fixes for supported check IDs. Remediation never runs automatically and requires administrator privileges for system changes. |
 | `util` | Capped file reads, sysctl access, `which`, file facts, mode strings, ISO 8601 formatting and the timeout-aware command runner. |
 
@@ -90,8 +90,16 @@ files.
 and hands out check indices through an atomic counter. Results are stored in a
 pre-sized slot vector so the output order is the registry order, not the
 completion order. A progress callback fires after each check and receives a
-clone of that `CheckReport`; the CLI currently ignores it, the GUI forwards the
-count and title to the window.
+clone of that `CheckReport`; the CLI ignores it, the GUI forwards the count
+and title to the window.
+
+Long-running checks can also report live activity through
+`ScanContext::report_activity`. The threat walk emits throttled updates every
+128 files with the check id, files/bytes processed and the current root, so
+the GUI shows "Scanning n / total · <check> · <files> files" while a long
+check is still running; the CLI prints the same updates to stderr when stderr
+is a terminal. The activity path is optional: without a callback set, no
+updates are emitted.
 
 ### Deadlines and cancellation
 

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Yata Guard
+GenericName=Security Scanner
+Comment=Security checks, diagnostics and fixes for Linux desktops and small servers
+Exec=yata-guard
+Icon=yata-guard
+Terminal=false
+Categories=System;Security;Monitor;
+Keywords=security;scanner;malware;firewall;system;monitor;privacy;
+StartupNotify=true
+StartupWMClass=yata-guard

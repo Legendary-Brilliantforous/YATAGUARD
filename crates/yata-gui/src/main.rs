@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slint::{ModelRc, SharedString, VecModel};
+use yata_core::context::ActivityUpdate;
 use yata_core::model::{Category, CheckMeta, CheckReport, Detail, Grade, ScanReport, Status};
 use yata_core::{all_checks, run_scan, HostInfo, ScanContext, VERSION};
 
@@ -2383,15 +2384,49 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
     );
     ctx.cancel = cancel;
     ctx.set_deep(ui.get_deep());
+
+    // Shared counter for completed checks; the activity callback reads it so
+    // the live label can show "Scanning n / total · ..." while a long check
+    // (the threat walk) is still running.
+    let done = Arc::new(AtomicUsize::new(0));
+    let done_progress = done.clone();
+    let done_activity = done.clone();
+    let titles: HashMap<&'static str, &'static str> =
+        state.metas.iter().map(|m| (m.id, m.title)).collect();
+    let weak_ui = ui.as_weak();
+    let weak_ui_activity = weak_ui.clone();
+    let activity = Arc::new(move |update: ActivityUpdate| {
+        let title = titles
+            .get(update.check_id)
+            .copied()
+            .unwrap_or("threat scan");
+        let n = done_activity.load(Ordering::Relaxed);
+        let line = format!(
+            "Scanning {n} / {total} · {title} · {} files",
+            yata_core::util::human_bytes(update.bytes)
+        );
+        let weak = weak_ui_activity.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let active = STATE.with(|s| {
+                let st = s.borrow();
+                st.seq == seq && st.scanning()
+            });
+            if active {
+                app.set_scan_progress(line.clone().into());
+            }
+        });
+    });
+    ctx.activity = Some(activity);
+
     let weak = ui.as_weak();
 
     let spawned = std::thread::Builder::new()
         .name("yata-scan".into())
         .spawn(move || {
             let checks = all_checks();
-            let done = AtomicUsize::new(0);
             let progress = |report: CheckReport| {
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                let n = done_progress.fetch_add(1, Ordering::Relaxed) + 1;
                 let title = report.meta.title.to_string();
                 let weak = weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {

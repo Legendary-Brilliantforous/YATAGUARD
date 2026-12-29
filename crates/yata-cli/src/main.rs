@@ -5,8 +5,10 @@ use clap::{Args, Parser, Subcommand};
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use yata_core::checks::Check;
+use yata_core::context::ActivityUpdate;
 use yata_core::model::{Category, Grade, ScanReport, Status};
 use yata_core::util;
 use yata_core::{all_checks, run_scan, ScanContext};
@@ -250,7 +252,27 @@ fn run_scan_cli(args: ScanArgs) -> Result<i32, String> {
     );
     ctx.verbose = args.verbose;
     ctx.set_deep(args.deep);
+    if !args.json && std::io::stderr().is_terminal() {
+        let activity: yata_core::context::ActivityFn = Arc::new(move |update: ActivityUpdate| {
+            let line = format!(
+                "yata scan: {} · {} files ({} bytes)",
+                update.check_id,
+                update.files,
+                yata_core::util::human_bytes(update.bytes)
+            );
+            let mut stderr = std::io::stderr();
+            let _ = write!(stderr, "\r{}", line);
+            let _ = stderr.flush();
+        });
+        ctx.activity = Some(activity);
+    }
     let report = run_scan(&selected, &ctx, None);
+    if !args.json && std::io::stderr().is_terminal() {
+        // Clear the live progress line before the report.
+        let mut stderr = std::io::stderr();
+        let _ = write!(stderr, "\r\x1b[2K");
+        let _ = stderr.flush();
+    }
 
     if let Some(path) = &args.output {
         util::write_atomic(path, &report.to_json_pretty())

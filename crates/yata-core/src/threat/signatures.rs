@@ -188,6 +188,15 @@ pub const TEXT_RULES: &[TextRule] = &[
         binary: false,
     },
     TextRule {
+        rule: "backdoor-openssl-sclient",
+        class: ThreatClass::Backdoor,
+        severity: Severity::Critical,
+        all: &["openssl s_client"],
+        any: &["/bin/sh", "| sh", "|bash", "-quiet", "sh -c", "bash -c"],
+        note: "OpenSSL s_client command is piped into or invoked by a shell",
+        binary: false,
+    },
+    TextRule {
         rule: "backdoor-python",
         class: ThreatClass::Backdoor,
         severity: Severity::Critical,

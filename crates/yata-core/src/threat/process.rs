@@ -44,7 +44,7 @@ fn is_temp_location(path: &str) -> bool {
 /// Bun (and similar runtimes) drop JIT-compiled modules into /tmp as
 /// `.bun-<uid>-<hex>.so` / `.bun-<uid>-<hex>.node`. Those files are
 /// legitimate runtime artifacts, not injected executables.
-fn is_runtime_jit_temp(pathname: &str) -> bool {
+pub fn is_runtime_jit_temp(pathname: &str) -> bool {
     let path = pathname.trim_end_matches(" (deleted)");
     let Some(name) = path.rsplit('/').next() else {
         return false;
@@ -65,6 +65,19 @@ fn is_runtime_jit_temp(pathname: &str) -> bool {
         && !hex.is_empty()
         && uid.chars().all(|c| c.is_ascii_digit())
         && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// True when an injected library path points at a temporary or hidden
+/// directory, which makes the injection more suspicious.
+fn env_path_is_risky(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("/tmp/")
+        || lower.contains("/var/tmp/")
+        || lower.contains("/dev/shm/")
+        || lower.contains("/run/shm/")
+        || lower
+            .split(':')
+            .any(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with('.')))
 }
 
 fn is_writable_deleted_location(path: &str) -> bool {
@@ -212,13 +225,7 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
             for item in environ.split('\0') {
                 if let Some(preload) = item.strip_prefix("LD_PRELOAD=") {
                     if !preload.trim().is_empty() {
-                        let lower = preload.to_ascii_lowercase();
-                        let risky = lower.contains("/tmp/")
-                            || lower.contains("/var/tmp/")
-                            || lower.contains("/dev/shm/")
-                            || lower
-                                .split(':')
-                                .any(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with('.')));
+                        let risky = env_path_is_risky(preload);
                         push_proc_hit(
                             &mut scan.hits,
                             &mut seen,
@@ -233,6 +240,25 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                                 Severity::Medium
                             },
                             format!("LD_PRELOAD injection: {}", truncate(preload, 120)),
+                        );
+                    }
+                } else if let Some(audit) = item.strip_prefix("LD_AUDIT=") {
+                    if !audit.trim().is_empty() {
+                        let risky = env_path_is_risky(audit);
+                        push_proc_hit(
+                            &mut scan.hits,
+                            &mut seen,
+                            pid,
+                            &label,
+                            target,
+                            "process-ld-audit",
+                            ThreatClass::Rootkit,
+                            if risky {
+                                Severity::High
+                            } else {
+                                Severity::Medium
+                            },
+                            format!("LD_AUDIT library injection: {}", truncate(audit, 120)),
                         );
                     }
                 }
@@ -299,7 +325,17 @@ pub fn preload_entries() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_runtime_jit_temp;
+    use super::{env_path_is_risky, is_runtime_jit_temp};
+
+    #[test]
+    fn env_path_is_risky_flags_temp_and_hidden_paths() {
+        assert!(env_path_is_risky("/tmp/libx.so"));
+        assert!(env_path_is_risky("/var/tmp/x.so"));
+        assert!(env_path_is_risky("/dev/shm/x.so"));
+        assert!(env_path_is_risky("/run/shm/x.so"));
+        assert!(env_path_is_risky("/home/u/.steal"));
+        assert!(!env_path_is_risky("/usr/lib/libx.so"));
+    }
 
     #[test]
     fn runtime_jit_temp_names_are_recognized() {

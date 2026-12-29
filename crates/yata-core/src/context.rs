@@ -5,7 +5,7 @@ use crate::util::{self, CmdOutput};
 use serde::Serialize;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -170,6 +170,18 @@ pub fn check_deadline_passed() -> bool {
     CHECK_DEADLINE.with(|cell| cell.get().is_some_and(|d| Instant::now() >= d))
 }
 
+/// Live progress detail emitted by long-running checks such as the file walk.
+#[derive(Clone, Debug)]
+pub struct ActivityUpdate {
+    pub check_id: &'static str,
+    pub files: usize,
+    pub bytes: u64,
+    pub current: String,
+}
+
+/// Thread-safe callback for throttled in-check activity updates.
+pub type ActivityFn = Arc<dyn Fn(ActivityUpdate) + Send + Sync>;
+
 /// Everything a check is allowed to touch. All operations are read-only.
 pub struct ScanContext {
     pub host: HostInfo,
@@ -181,6 +193,7 @@ pub struct ScanContext {
     pub command_timeout: Duration,
     pub check_timeout: Duration,
     pub homes: Vec<(String, PathBuf)>,
+    pub activity: Option<ActivityFn>,
 }
 
 impl ScanContext {
@@ -197,7 +210,36 @@ impl ScanContext {
             command_timeout,
             check_timeout: Duration::from_secs(10),
             homes: collect_homes(root),
+            activity: None,
         }
+    }
+
+    /// Report throttled live activity from a running check. The current path is
+    /// shortened to at most ~120 characters before leaving the core.
+    pub fn report_activity(
+        &self,
+        check_id: &'static str,
+        files: usize,
+        bytes: u64,
+        current: &Path,
+    ) {
+        let Some(callback) = &self.activity else {
+            return;
+        };
+        let raw = current.to_string_lossy();
+        let current = if raw.chars().count() > 120 {
+            let mut out: String = raw.chars().take(119).collect();
+            out.push('…');
+            out
+        } else {
+            raw.into_owned()
+        };
+        callback(ActivityUpdate {
+            check_id,
+            files,
+            bytes,
+            current,
+        });
     }
 
     /// Select the scan profile. Quick mode is the default; Deep mode grants

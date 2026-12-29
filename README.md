@@ -57,8 +57,14 @@ accent and an eye-style logo; status colors come from the theme tokens.
   and gzip container inspection, base64-payload analysis, pure-Rust SHA-256
   hash matching, byte signatures and optional local signature packs
   (`/etc/yata-guard/signatures.conf` or
-  `~/.config/yata-guard/signatures.conf`). No third-party scanner or shell
-  command is invoked by scans.
+  `~/.config/yata-guard/signatures.conf`). It also inspects systemd units,
+  .desktop autostart entries and cron/init scripts for download-and-execute
+  commands or programs stored in temporary directories, and ignores Bun
+  runtime JIT artifacts in /tmp. No third-party scanner or shell command is
+  invoked by scans.
+* **Live scan progress.** While a long check (the native threat walk) is
+  running, the GUI and terminal show how many files were checked and how many
+  bytes were scanned, so slow scans stay understandable.
 * **Bounded work.** At most 4 worker threads, 10 s per check (50 s for the
   deep threat-inspection check in Deep mode), 120 s per scan, capped file
   reads, subprocess timeouts and cooperative cancellation.
@@ -202,6 +208,24 @@ Outputs:
 
 The release profile is tuned for size (`opt-level = "z"`, LTO, one codegen
 unit, stripped, panic abort).
+
+### Building a Debian package
+
+`scripts/build-deb.sh` builds the release binaries and packages them into an
+installable `.deb` for the host architecture:
+
+```sh
+./scripts/build-deb.sh
+sudo apt install ./dist/yata-guard_<version>_<arch>.deb
+```
+
+Options: `--skip-build` reuses the existing `target/release` binaries,
+`--output DIR` writes the package elsewhere (default `dist/`), and `--arch
+ARCH` overrides the architecture reported by `dpkg --print-architecture`.
+
+The package installs `yata-guard` and `yata-cli` in `/usr/bin`, a desktop
+entry and 256/512 px hicolor icons, and documentation under
+`/usr/share/doc/yata-guard`.
 
 ### Why the `i-slint-common` dependency?
 
