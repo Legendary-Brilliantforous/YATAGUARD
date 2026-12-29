@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
-import { CheckItem, DetailItem, CategoryItem, PriorityItem, ProcessItem, StartupItem, UpdateItem, ResourceItem, ConnectionItem, ProtectionItem } from "model.slint";
+import { CheckItem, DetailItem, CategoryItem, PriorityItem, ProcessItem, StartupItem, UpdateItem, ResourceItem, ConnectionItem, ProtectionItem, QuarantineItem } from "model.slint";
 import {
     LogoMark, StatusPill, Chip, PrimaryButton, GhostButton, CloseButton, Chevron,
     ScoreRing, StatChip, NavItem, CheckRow, PriorityCard, DetailLine, SectionLabel,
@@ -1039,6 +1039,17 @@ export component AppWindow inherits Window {
     in-out property <string> pending-startup-title: "";
     in-out property <string> pending-startup-body: "";
 
+    // Quarantine workspace
+    in-out property <[QuarantineItem]> quarantine-items: [];
+    in-out property <bool> quarantine-confirm: false;
+    in-out property <string> pending-quarantine-id: "";
+    in-out property <bool> pending-quarantine-delete: false;
+    in-out property <string> pending-quarantine-title: "";
+    in-out property <string> pending-quarantine-body: "";
+    in-out property <string> quarantine-total: "0";
+    in-out property <string> quarantine-active: "0";
+    in-out property <string> quarantine-restored: "0";
+
     // Network workspace
     in-out property <[ConnectionItem]> connections: [];
     in-out property <string> connection-search: "";
@@ -1119,6 +1130,10 @@ export component AppWindow inherits Window {
     callback request-startup-toggle-review(string, bool);
     callback request-startup-apply();
     callback request-startup-refresh();
+    callback request-quarantine-restore(string);
+    callback request-quarantine-delete(string);
+    callback request-quarantine-apply();
+    callback request-quarantine-refresh();
     callback request-refresh-live();
     callback window-minimize();
     callback window-toggle-maximize();
@@ -3306,217 +3321,75 @@ export component AppWindow inherits Window {
                         height: 100%;
                         VerticalLayout {
                             width: 100%;
-                            padding-left: 22px;
-                            padding-right: 22px;
-                            padding-top: 16px;
-                            padding-bottom: 24px;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 22px;
+                            padding-bottom: 28px;
                             spacing: 12px;
 
-                            // Workspace header banner
-                            Rectangle {
-                                height: 88px;
-                                border-radius: 14px;
-                                background: @linear-gradient(90deg, #102438 0%, #0E1A2B 100%);
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                clip: true;
-
-                                HorizontalLayout {
-                                    padding-left: 18px;
-                                    padding-right: 18px;
-                                    spacing: 14px;
-                                    VerticalLayout {
-                                        vertical-stretch: 1;
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 44px;
-                                            height: 44px;
-                                            border-radius: 12px;
-                                            background: #20C99718;
-                                            border-width: 1px;
-                                            border-color: #20C99744;
-                                            Path {
-                                                x: 11px; y: 11px; width: 22px; height: 22px;
-                                                viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 16;
-                                                commands: Icons.path("quarantine");
-                                                stroke: Theme.accent;
-                                                stroke-width: 1.4px;
-                                                stroke-line-cap: round;
-                                                fill: transparent;
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        spacing: 3px;
-                                        Text { text: "Quarantined List"; color: Theme.text; font-family: "Inter"; font-size: 24px; font-weight: 700; }
-                                        Text { text: "Review and manage files that have been isolated for your protection."; color: Theme.dim; font-family: "Inter"; font-size: 11.5px; overflow: elide; }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Chip { label: "NO VAULT CONFIGURED"; fg: Theme.mute; }
-                                    }
-                                }
+                            PageHeading {
+                                width: 100%;
+                                title: root.page-title;
+                                subtitle: root.page-subtitle;
                             }
 
-                            // Inventory card
-                            Rectangle {
-                                height: 326px;
-                                border-radius: 14px;
-                                background: Theme.card;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                clip: true;
-
-                                VerticalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    padding-top: 12px;
-                                    padding-bottom: 14px;
-                                    spacing: 10px;
-
-                                    HorizontalLayout {
-                                        width: 100%;
-                                        spacing: 8px;
-                                        Text { text: "Total Quarantined Files: 0"; color: Theme.red; font-family: "Inter"; font-size: 11.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
-                                        Text { text: "Quarantine vault unavailable in this build"; color: Theme.mute; font-family: "Inter"; font-size: 9.5px; vertical-alignment: center; }
-                                    }
-
-                                    Rectangle {
-                                        height: 32px;
-                                        border-radius: 8px;
-                                        background: #FFFFFF07;
-                                        HorizontalLayout {
-                                            padding-left: 12px;
-                                            padding-right: 12px;
-                                            spacing: 10px;
-                                            VerticalLayout {
-                                                alignment: center;
-                                                Rectangle { width: 12px; height: 12px; border-radius: 3px; border-width: 1px; border-color: #FFFFFF2E; background: transparent; }
-                                            }
-                                            Text { text: "FILE NAME"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.6px; width: 164px; vertical-alignment: center; }
-                                            Text { text: "THREAT NAME"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.6px; width: 158px; vertical-alignment: center; }
-                                            Text { text: "TYPE"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.6px; width: 88px; vertical-alignment: center; }
-                                            Text { text: "LOCATION"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.6px; horizontal-stretch: 1; vertical-alignment: center; }
-                                            Text { text: "DATE DETECTED"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.6px; width: 126px; horizontal-alignment: right; vertical-alignment: center; }
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        vertical-stretch: 1;
-                                        min-height: 140px;
-                                        border-radius: 9px;
-                                        background: #FFFFFF03;
-                                        border-width: 1px;
-                                        border-color: #FFFFFF0A;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            padding-left: 48px;
-                                            padding-right: 48px;
-                                            spacing: 6px;
-                                            Rectangle {
-                                                width: 38px;
-                                                height: 38px;
-                                                border-radius: 11px;
-                                                background: #FFFFFF06;
-                                                border-width: 1px;
-                                                border-color: Theme.line;
-                                                Path {
-                                                    x: 10px; y: 10px; width: 18px; height: 18px;
-                                                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 16;
-                                                    commands: Icons.path("quarantine");
-                                                    stroke: Theme.mute;
-                                                    stroke-width: 1.3px;
-                                                    stroke-line-cap: round;
-                                                    fill: transparent;
-                                                }
-                                            }
-                                            Text { text: "No quarantined items"; color: Theme.text; font-family: "Inter"; font-size: 14px; font-weight: 700; horizontal-alignment: center; }
-                                            Text { text: "No quarantine vault is configured in this build. Yata Guard never moves or deletes files automatically; suspicious paths appear in scan findings with read-only guidance."; color: Theme.mute; font-family: "Inter"; font-size: 10.5px; horizontal-alignment: center; wrap: word-wrap; }
-                                        }
-                                    }
-                                }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                StatTile { label: "QUARANTINED ITEMS"; value: root.quarantine-total; detail: "Items in the quarantine store"; accent: Theme.amber; }
+                                StatTile { label: "ACTIVE"; value: root.quarantine-active; detail: "Restore or delete possible"; accent: Theme.blue; }
+                                StatTile { label: "RESTORED"; value: root.quarantine-restored; detail: "Moved back to the original location"; accent: Theme.green; }
                             }
 
-                            // Selected-item action bar
-                            Rectangle {
-                                height: 60px;
-                                border-radius: 14px;
+                            for item in root.quarantine-items : Rectangle {
+                                height: 58px;
+                                border-radius: 10px;
                                 background: Theme.card;
                                 border-width: 1px;
                                 border-color: Theme.line;
                                 HorizontalLayout {
-                                    padding-left: 16px;
+                                    padding-left: 12px;
                                     padding-right: 12px;
-                                    spacing: 8px;
-                                    Text { text: "You chose:"; color: Theme.dim; font-family: "Inter"; font-size: 11.5px; vertical-alignment: center; }
-                                    Text { text: "0 Files"; color: Theme.accent; font-family: "Inter"; font-size: 12px; font-weight: 700; vertical-alignment: center; }
-                                    Text { text: "Inspect is read-only · Restore re-evaluates · Delete requires confirmation"; color: Theme.mute; font-family: "Inter"; font-size: 9.5px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        GhostButton { label: "Inspect"; usable: false; }
+                                    spacing: 12px;
+                                    Rectangle {
+                                        width: 30px;
+                                        height: 30px;
+                                        border-radius: 8px;
+                                        background: #FFFFFF06;
+                                        Rectangle { x: 11px; y: 11px; width: 8px; height: 8px; border-radius: 4px; background: item.status == "active" ? Theme.amber : (item.status == "restored" ? Theme.green : Theme.mute); }
                                     }
                                     VerticalLayout {
-                                        alignment: center;
-                                        GhostButton { label: "Restore"; accent: true; usable: false; }
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text { text: item.id; color: Theme.text; font-family: "Inter"; font-size: 12px; font-weight: 600; overflow: elide; }
+                                        Text { text: item.path; color: Theme.dim; font-family: "DejaVu Sans Mono"; font-size: 9.5px; overflow: elide; }
+                                        Text { text: item.reason; color: Theme.mute; font-family: "Inter"; font-size: 10px; overflow: elide; }
                                     }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            height: 34px;
-                                            border-radius: 9px;
-                                            background: #F06A720A;
-                                            border-width: 1px;
-                                            border-color: #F06A7233;
-                                            opacity: 0.55;
-                                            HorizontalLayout {
-                                                padding-left: 16px;
-                                                padding-right: 16px;
-                                                alignment: center;
-                                                Text { text: "Delete permanently"; color: Theme.red; font-family: "Inter"; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
-                                            }
-                                        }
+                                    if item.status == "active" : HorizontalLayout {
+                                        spacing: 6px;
+                                        GhostButton { label: "Restore"; clicked => { root.request-quarantine-restore(item.id); } }
+                                        GhostButton { label: "Delete"; clicked => { root.request-quarantine-delete(item.id); } }
                                     }
+                                    Chip { label: item.status; fg: item.status == "active" ? Theme.amber : (item.status == "restored" ? Theme.green : Theme.mute); bordered: false; }
                                 }
                             }
 
-                            Rectangle {
-                                height: 56px;
+                            if root.quarantine-items.length == 0 : Rectangle {
+                                height: 110px;
                                 border-radius: 11px;
-                                background: #FFFFFF04;
+                                background: Theme.card;
                                 border-width: 1px;
-                                border-color: #FFFFFF0C;
-                                HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    spacing: 0px;
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        spacing: 2px;
-                                        Text { text: "INSPECT IS READ-ONLY"; color: Theme.blue; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; }
-                                        Text { text: "Reviewing never executes or alters the file."; color: Theme.dim; font-family: "Inter"; font-size: 9.5px; overflow: elide; }
-                                    }
-                                    Rectangle { width: 1px; height: 32px; background: Theme.line-soft; }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        padding-left: 14px;
-                                        spacing: 2px;
-                                        Text { text: "RESTORE REQUIRES RE-EVALUATION"; color: Theme.amber; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; }
-                                        Text { text: "Destination and risk are explained before proceeding."; color: Theme.dim; font-family: "Inter"; font-size: 9.5px; overflow: elide; }
-                                    }
-                                    Rectangle { width: 1px; height: 32px; background: Theme.line-soft; }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        padding-left: 14px;
-                                        spacing: 2px;
-                                        Text { text: "DELETE REQUIRES CONFIRMATION"; color: Theme.red; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; }
-                                        Text { text: "Permanent deletion needs explicit confirmation and audit."; color: Theme.dim; font-family: "Inter"; font-size: 9.5px; overflow: elide; }
-                                    }
+                                border-color: Theme.line;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    Text { text: "No quarantined items"; color: Theme.text; font-family: "Inter"; font-size: 12.5px; font-weight: 600; horizontal-alignment: center; }
+                                    Text { text: "Quarantine is explicit: items are stored here only when you confirm it."; color: Theme.mute; font-family: "Inter"; font-size: 10px; horizontal-alignment: center; }
                                 }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                GhostButton { label: "Refresh"; clicked => { root.request-quarantine-refresh(); } }
                             }
                         }
                     }
@@ -4956,6 +4829,24 @@ export component AppWindow inherits Window {
         cancel => {
             root.startup-confirm = false;
             root.request-startup-refresh();
+        }
+    }
+
+    if root.quarantine-confirm : ConfirmDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: root.pending-quarantine-title;
+        body: root.pending-quarantine_body;
+        confirm_label: root.pending-quarantine-delete ? "Delete permanently" : "Restore";
+        cancel_label: "Cancel";
+        confirm => {
+            root.quarantine-confirm = false;
+            root.request-quarantine-apply();
+        }
+        cancel => {
+            root.quarantine-confirm = false;
         }
     }
 

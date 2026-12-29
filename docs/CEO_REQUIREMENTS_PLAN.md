@@ -51,7 +51,13 @@ Already largely present. Required refinements:
   delete removes the stored copy and the record. Every action is appended
   to an `audit.jsonl` log. The core store is implemented in
   `crates/yata-core/src/quarantine.rs` (list, quarantine, restore, delete,
-  with unit tests); the Quarantine workspace UI wiring is still to be built.
+  with unit tests) and the Quarantine workspace UI is wired: the `quarantine`
+  view lists store items (path, reason, status), offers Inspect (read-only),
+  Restore (confirmation dialog; the store refuses while the original path
+  still exists) and Delete (explicit confirmation dialog). Nothing is
+  auto-quarantined; when a threat is seen the UI tells the user and asks
+  whether to quarantine or allow it (planned with the threat findings
+  wiring).
 
 ## Phase 4 — Network Security + Application Control + Activity Logs/Reports
 - **Network** (`network` view): active connections from `/proc/net/tcp` and

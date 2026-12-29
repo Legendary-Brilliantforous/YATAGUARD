@@ -759,6 +759,26 @@ fn read_processes(prev: &HashMap<i32, u64>) -> (Vec<ProcessItem>, HashMap<i32, u
 
 /// Re-read startup entries (XDG autostart + user services) and mirror them
 /// into the GUI model, keeping the canonical entries for toggle previews.
+/// Load the quarantine store into the GUI model. The store is the source of
+/// truth; nothing is auto-quarantined.
+fn load_quarantine_items() -> Vec<QuarantineItem> {
+    yata_core::quarantine::default_store()
+        .list()
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|item| QuarantineItem {
+                    id: item.id.into(),
+                    path: item.path.into(),
+                    reason: item.reason.into(),
+                    status: item.status.as_str().into(),
+                    quarantined_at: item.quarantined_at.into(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn refresh_startup_data(state: &mut State) {
     let entries = yata_core::startup::list_startup_entries();
     state.startup_items = entries
@@ -2161,6 +2181,25 @@ fn refresh_all(ui: &AppWindow, state: &State) {
     refresh_summary(ui, state);
     ui.set_processes(ModelRc::new(VecModel::from(state.processes.clone())));
     ui.set_startup_items(ModelRc::new(VecModel::from(state.startup_items.clone())));
+    let quarantine_items = load_quarantine_items();
+    ui.set_quarantine_items(ModelRc::new(VecModel::from(quarantine_items.clone())));
+    ui.set_quarantine_total(quarantine_items.len().to_string().into());
+    ui.set_quarantine_active(
+        quarantine_items
+            .iter()
+            .filter(|i| i.status == "active")
+            .count()
+            .to_string()
+            .into(),
+    );
+    ui.set_quarantine_restored(
+        quarantine_items
+            .iter()
+            .filter(|i| i.status == "restored")
+            .count()
+            .to_string()
+            .into(),
+    );
     ui.set_update_items(ModelRc::new(VecModel::from(state.update_items.clone())));
     ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
     ui.set_live_summary(state.live_summary.clone().into());
@@ -3253,6 +3292,122 @@ fn main() -> Result<(), slint::PlatformError> {
                         });
                     }
                 }
+            }
+        });
+    }
+
+    // Quarantine restore/delete review: show exactly what will change.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_quarantine_restore(move |id: SharedString| {
+            let id = id.to_string();
+            let path = yata_core::quarantine::default_store()
+                .list()
+                .ok()
+                .and_then(|items| {
+                    items
+                        .into_iter()
+                        .find(|i| i.id == id)
+                        .map(|i| i.path)
+                })
+                .unwrap_or_else(|| id.clone());
+            if let Some(app) = weak.upgrade() {
+                app.set_pending_quarantine_id(id.clone().into());
+                app.set_pending_quarantine_delete(false);
+                app.set_pending_quarantine_title(format!("Restore \"{}\"?", path).into());
+                app.set_pending_quarantine_body(
+                    "The stored copy is moved back to the original path only if that path no longer exists. If the original path still exists, the restore is refused and nothing changes.".into(),
+                );
+                app.set_quarantine_confirm(true);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_request_quarantine_delete(move |id: SharedString| {
+            let id = id.to_string();
+            let path = yata_core::quarantine::default_store()
+                .list()
+                .ok()
+                .and_then(|items| {
+                    items
+                        .into_iter()
+                        .find(|i| i.id == id)
+                        .map(|i| i.path)
+                })
+                .unwrap_or_else(|| id.clone());
+            if let Some(app) = weak.upgrade() {
+                app.set_pending_quarantine_id(id.clone().into());
+                app.set_pending_quarantine_delete(true);
+                app.set_pending_quarantine_title(format!("Permanently delete \"{}\"?", path).into());
+                app.set_pending_quarantine_body(
+                    "This removes the stored copy and its record from the quarantine store. This cannot be undone.".into(),
+                );
+                app.set_quarantine_confirm(true);
+            }
+        });
+    }
+    // Quarantine refresh: reload the store into the GUI.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_quarantine_refresh(move || {
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let state = s.borrow();
+                    refresh_all(&app, &state);
+                });
+            }
+        });
+    }
+    // Quarantine restore/delete execution. Restore is re-evaluated (it is
+    // only moved back if the original path no longer exists); delete is
+    // permanent and already required the confirmation dialog.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_quarantine_apply(move || {
+            if let Some(app) = weak.upgrade() {
+                if app.get_action_busy() {
+                    app.set_notice("Another action is already running.".into());
+                    return;
+                }
+                let id = app.get_pending_quarantine_id().to_string();
+                let do_delete = app.get_pending_quarantine_delete();
+                app.set_action_busy(true);
+                let weak2 = weak.clone();
+                std::thread::spawn(move || {
+                    let store = yata_core::quarantine::default_store();
+                    let result = if do_delete {
+                        store.delete(&id)
+                    } else {
+                        store.restore(&id)
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = weak2.upgrade() {
+                            app.set_action_busy(false);
+                            match result {
+                                Ok(true) => {
+                                    let text = if do_delete { "Deleted." } else { "Restored." };
+                                    app.set_notice(
+                                        format!("{text} The quarantine store was refreshed.")
+                                            .into(),
+                                    );
+                                    STATE.with(|s| {
+                                        let state = s.borrow();
+                                        refresh_all(&app, &state);
+                                    });
+                                }
+                                Ok(false) => {
+                                    app.set_notice("That item is no longer active.".into());
+                                }
+                                Err(message) => {
+                                    app.set_notice(
+                                        format!("Quarantine action failed. {message}").into(),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                });
             }
         });
     }
