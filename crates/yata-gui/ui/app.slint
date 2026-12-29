@@ -513,49 +513,95 @@ component LegendRow inherits Rectangle {
     }
 }
 
-component PreloaderLogo inherits Rectangle {
-    in property <string> outer-path;
-    in property <string> tail-path;
-    in property <float> pupil-opacity: 0.0;
-    width: 156px;
-    height: 126px;
+component PreloaderLogoLayer inherits Rectangle {
+    in property <string> path;
+    in property <color> outline-color: transparent;
+    in property <color> fill-color: transparent;
+    in property <float> fill-opacity: 0.0;
+    in property <float> outline-opacity: 1.0;
     background: transparent;
 
-    // Soft underlay so the stroke reads as a drawn line on dark glass.
+    // Progressive outline stroke, tracing this layer bit by bit.
     Path {
-        x: 14px; y: 12px; width: 128px; height: 104px;
-        viewbox-x: 0; viewbox-y: 0; viewbox-width: 32; viewbox-height: 26;
-        commands: root.outer-path;
-        stroke: #22C58B24;
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 800; viewbox-height: 800;
+        commands: root.path;
+        fill: transparent;
+        stroke: root.outline-color;
         stroke-width: 2.4px;
         stroke-line-cap: round;
-        fill: transparent;
+        stroke-line-join: round;
+        opacity: root.outline-opacity;
     }
+    // Solid layer fill, faded in once the outline has closed.
     Path {
-        x: 14px; y: 12px; width: 128px; height: 104px;
-        viewbox-x: 0; viewbox-y: 0; viewbox-width: 32; viewbox-height: 26;
-        commands: root.outer-path;
-        stroke: Theme.accent-bright;
-        stroke-width: 1.1px;
-        stroke-line-cap: round;
-        fill: transparent;
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 800; viewbox-height: 800;
+        commands: root.path;
+        fill: root.fill-color;
+        fill-rule: evenodd;
+        stroke: transparent;
+        opacity: root.fill-opacity;
     }
-    Path {
-        x: 14px; y: 12px; width: 128px; height: 104px;
-        viewbox-x: 0; viewbox-y: 0; viewbox-width: 32; viewbox-height: 26;
-        commands: root.tail-path;
-        stroke: Theme.accent-bright;
-        stroke-width: 1.2px;
-        stroke-line-cap: round;
-        fill: transparent;
+}
+
+component PreloaderLogo inherits Rectangle {
+    in property <string> slate-path;
+    in property <string> green-path;
+    in property <string> white-path;
+    in property <string> steel-path;
+    in property <string> cyan-path;
+    in property <float> slate-fill: 0.0;
+    in property <float> green-fill: 0.0;
+    in property <float> white-fill: 0.0;
+    in property <float> steel-fill: 0.0;
+    in property <float> cyan-fill: 0.0;
+    in property <float> outline-opacity: 1.0;
+    width: 200px;
+    height: 200px;
+    background: transparent;
+
+    // Actual Yata mark traced from assets/yata-logo.jpg: orbit ring, shield
+    // wings, white Y, lock shackle, cyan dots. Each layer is drawn in order.
+    PreloaderLogoLayer {
+        width: 100%; height: 100%;
+        path: root.slate-path;
+        outline-color: #4B6382;
+        fill-color: #243348;
+        fill-opacity: root.slate-fill;
+        outline-opacity: root.outline-opacity;
     }
-    Path {
-        x: 14px; y: 12px; width: 128px; height: 104px;
-        viewbox-x: 0; viewbox-y: 0; viewbox-width: 32; viewbox-height: 26;
-        commands: "M 15 11.5 A 2.5 2.5 0 1 0 15 16.5 A 2.5 2.5 0 1 0 15 11.5 Z";
-        fill: Theme.accent-bright;
-        opacity: root.pupil-opacity;
-        animate opacity { duration: 200ms; }
+    PreloaderLogoLayer {
+        width: 100%; height: 100%;
+        path: root.green-path;
+        outline-color: #1BC59A;
+        fill-color: #0D9F7E;
+        fill-opacity: root.green-fill;
+        outline-opacity: root.outline-opacity;
+    }
+    PreloaderLogoLayer {
+        width: 100%; height: 100%;
+        path: root.white-path;
+        outline-color: #F2F4F8;
+        fill-color: #EBEDF2;
+        fill-opacity: root.white-fill;
+        outline-opacity: root.outline-opacity;
+    }
+    PreloaderLogoLayer {
+        width: 100%; height: 100%;
+        path: root.steel-path;
+        outline-color: #A6C0D4;
+        fill-color: #8CA9BF;
+        fill-opacity: root.steel-fill;
+        outline-opacity: root.outline-opacity;
+    }
+    PreloaderLogoLayer {
+        width: 100%; height: 100%;
+        path: root.cyan-path;
+        outline-color: #29C7E6;
+        fill-color: #09ACCE;
+        fill-opacity: root.cyan-fill;
+        outline-opacity: root.outline-opacity;
     }
 }
 
@@ -1038,17 +1084,25 @@ export component AppWindow inherits Window {
     in-out property <bool> close-confirm: false;
 
     // ---- Launch preloader -------------------------------------------------
-    // Phases: 0-1 draw the outline stroke by stroke, 2 drop with a full
-    // spin, 3-6 landing bounces, >=7 settled ("Protection ready").
+    // Phases: 0-1 draw the real Yata mark layer by layer, 2 lift, 3 drop
+    // with a full spin, 4-7 landing bounces, >=8 settled ("Protection ready").
     in-out property <bool> preload-visible: true;
     in-out property <bool> preload-fading: false;
     in-out property <int> preload-phase: 0;
     in-out property <float> preload-progress: 0.0;
     in-out property <float> preload-text-opacity: 0.0;
-    in-out property <float> preload-pupil-opacity: 0.0;
-    in-out property <string> preload-outer-path: "";
-    in-out property <string> preload-tail-path: "";
-    animate preload-progress { duration: 1450ms; easing: ease-in-out; }
+    in-out property <float> preload-outline-opacity: 1.0;
+    in-out property <angle> preload-spin: 0deg;
+    in-out property <string> preload-slate-path: "";
+    in-out property <string> preload-green-path: "";
+    in-out property <string> preload-white-path: "";
+    in-out property <string> preload-steel-path: "";
+    in-out property <string> preload-cyan-path: "";
+    in-out property <float> preload-slate-fill: 0.0;
+    in-out property <float> preload-green-fill: 0.0;
+    in-out property <float> preload-white-fill: 0.0;
+    in-out property <float> preload-steel-fill: 0.0;
+    in-out property <float> preload-cyan-fill: 0.0;
 
     // ---- Actions back to Rust ---------------------------------------------
     callback request-scan();
@@ -4951,41 +5005,60 @@ export component AppWindow inherits Window {
             spacing: 0px;
 
             Rectangle {
-                width: 220px;
-                height: 190px;
+                width: 100%;
+                height: 224px;
                 background: transparent;
 
                 PreloaderLogo {
+                    width: 200px;
+                    height: 200px;
                     x: (parent.width - self.width) / 2;
-                    outer-path: root.preload-outer-path;
-                    tail-path: root.preload-tail-path;
-                    pupil-opacity: root.preload-pupil-opacity;
+
+                    slate-path: root.preload-slate-path;
+                    green-path: root.preload-green-path;
+                    white-path: root.preload-white-path;
+                    steel-path: root.preload-steel-path;
+                    cyan-path: root.preload-cyan-path;
+                    slate-fill: root.preload-slate-fill;
+                    green-fill: root.preload-green-fill;
+                    white-fill: root.preload-white-fill;
+                    steel-fill: root.preload-steel-fill;
+                    cyan-fill: root.preload-cyan-fill;
+                    outline-opacity: root.preload-outline-opacity;
+
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
+                    transform-rotation: root.preload-spin;
+
                     states [
-                        lifted when root.preload-phase <= 1: {
-                            y: -72px;
+                        drawn when root.preload-phase <= 1: {
+                            y: 8px;
                         }
-                        dropping when root.preload-phase == 2: {
-                            y: 30px;
-                            in { animate y { duration: 500ms; easing: ease-in; } }
+                        lifting when root.preload-phase == 2: {
+                            y: -74px;
+                            in { animate y { duration: 220ms; easing: ease-out; } }
                         }
-                        bounce-up when root.preload-phase == 3: {
-                            y: -26px;
-                            in { animate y { duration: 280ms; easing: ease-out; } }
+                        dropping when root.preload-phase == 3: {
+                            y: 24px;
+                            in { animate y { duration: 460ms; easing: ease-in; } }
                         }
-                        fall-1 when root.preload-phase == 4: {
-                            y: 30px;
-                            in { animate y { duration: 220ms; easing: ease-in; } }
+                        bounce-up when root.preload-phase == 4: {
+                            y: -14px;
+                            in { animate y { duration: 240ms; easing: ease-out; } }
                         }
-                        bounce-up-2 when root.preload-phase == 5: {
-                            y: -10px;
-                            in { animate y { duration: 180ms; easing: ease-out; } }
+                        fall-1 when root.preload-phase == 5: {
+                            y: 24px;
+                            in { animate y { duration: 190ms; easing: ease-in; } }
                         }
-                        fall-2 when root.preload-phase == 6: {
-                            y: 30px;
-                            in { animate y { duration: 150ms; easing: ease-in; } }
+                        bounce-up-2 when root.preload-phase == 6: {
+                            y: 0px;
+                            in { animate y { duration: 150ms; easing: ease-out; } }
                         }
-                        settled when root.preload-phase >= 7: {
-                            y: 30px;
+                        fall-2 when root.preload-phase == 7: {
+                            y: 24px;
+                            in { animate y { duration: 130ms; easing: ease-in; } }
+                        }
+                        settled when root.preload-phase >= 8: {
+                            y: 24px;
                         }
                     ]
                 }
@@ -5015,20 +5088,26 @@ export component AppWindow inherits Window {
             Rectangle { height: 22px; background: transparent; }
 
             Rectangle {
-                width: 230px;
+                width: 100%;
                 height: 3px;
-                border-radius: 2px;
-                background: #FFFFFF10;
+                background: transparent;
                 Rectangle {
-                    width: parent.width * root.preload-progress;
+                    x: (parent.width - self.width) / 2;
+                    width: 230px;
                     height: 100%;
                     border-radius: 2px;
-                    background: @linear-gradient(90deg, #22C58B 0%, #7BE8C5 100%);
+                    background: #FFFFFF10;
+                    Rectangle {
+                        width: parent.width * root.preload-progress;
+                        height: 100%;
+                        border-radius: 2px;
+                        background: @linear-gradient(90deg, #22C58B 0%, #7BE8C5 100%);
+                    }
                 }
             }
             Rectangle { height: 9px; background: transparent; }
             Text {
-                text: root.preload-phase >= 7 ? "Protection ready" : "Drawing protection";
+                text: root.preload-phase >= 8 ? "Protection ready" : "Drawing protection";
                 color: Theme.mute;
                 font-family: "Inter";
                 font-size: 9.5px;

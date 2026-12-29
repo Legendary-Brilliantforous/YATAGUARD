@@ -24,3 +24,10 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# The Slint widget tree compiles to a large amount of generated code. Even in
+# dev builds, leaving it and its runtime dependencies unoptimized makes window
+# construction take seconds before the first frame can be shown, so optimize
+# dev builds too: `cargo run` then launches as quickly as a release build.
+[profile.dev]
+opt-level = 2

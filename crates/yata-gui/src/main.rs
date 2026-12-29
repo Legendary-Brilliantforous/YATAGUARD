@@ -7,6 +7,8 @@
 
 slint::include_modules!();
 
+mod preload_logo;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -27,11 +29,13 @@ const HISTORY_LEN: usize = 30;
 
 // Launch preloader timeline (milliseconds from startup).
 const PRELOAD_DRAW_START: u64 = 60;
-const PRELOAD_DRAW_STEPS: u64 = 22;
-const PRELOAD_DRAW_STEP_MS: u64 = 26;
-const PRELOAD_TAIL_DELAY_MS: u64 = 150;
-const PRELOAD_TAIL_MS: u64 = 720;
-const PRELOAD_DROP_MS: u64 = 500;
+const PRELOAD_OUTLINE_MS: u64 = 1000;
+const PRELOAD_FILL_FADE_MS: u64 = 180;
+const PRELOAD_HOLD_AFTER_DRAW_MS: u64 = 90;
+const PRELOAD_LIFT_MS: u64 = 220;
+const PRELOAD_DROP_MS: u64 = 460;
+const PRELOAD_FADE_DELAY_MS: u64 = 500;
+const PRELOAD_FADE_MS: u64 = 340;
 
 /// Set once the user explicitly uses our maximize/restore control so the
 /// startup restore watch never fights a deliberate choice.
@@ -245,131 +249,69 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Launch preloader geometry
+// Launch preloader drawing
 // ---------------------------------------------------------------------------
 
-type Pt = (f32, f32);
-
-const SHIELD_START: Pt = (2.0, 14.0);
-/// The four cubic bezier segments of the shield outline, in draw order.
-const SHIELD_SEGMENTS: [(Pt, Pt, Pt); 4] = [
-    ((2.0, 6.0), (10.0, 2.0), (15.0, 2.0)),
-    ((20.0, 2.0), (28.0, 6.0), (28.0, 14.0)),
-    ((28.0, 22.0), (20.0, 26.0), (15.0, 26.0)),
-    ((10.0, 26.0), (2.0, 22.0), (2.0, 14.0)),
-];
-
-/// Progressive reveal of the shield outline for the launch preloader.
-///
-/// `progress` in [0, 1] draws the four bezier segments in order; the final
-/// segment is cut with an exact De Casteljau subdivision so the visible
-/// stroke always ends on the true curve.
-fn shield_outline_path(progress: f32) -> String {
-    let fmt = |p: Pt| format!("{} {}", p.0, p.1);
-    let fmt3 = |p: Pt| format!("{:.3} {:.3}", p.0, p.1);
-    let progress = progress.clamp(0.0, 1.0);
-    if progress <= 0.0 {
-        return String::new();
-    }
-    let done = (progress * SHIELD_SEGMENTS.len() as f32) as usize;
-    let frac = progress * SHIELD_SEGMENTS.len() as f32 - done as f32;
-    let mut out = format!("M {}", fmt(SHIELD_START));
-    let mut start = SHIELD_START;
-    for (c1, c2, end) in SHIELD_SEGMENTS.iter().take(done) {
-        out.push_str(&format!(" C {} {} {}", fmt(*c1), fmt(*c2), fmt(*end)));
-        start = *end;
-    }
-    if done < SHIELD_SEGMENTS.len() && frac > 0.0 {
-        let (c1, c2, end) = SHIELD_SEGMENTS[done];
-        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let (q0, q1, q2) = (
-            (lerp(start.0, c1.0, frac), lerp(start.1, c1.1, frac)),
-            (lerp(c1.0, c2.0, frac), lerp(c1.1, c2.1, frac)),
-            (lerp(c2.0, end.0, frac), lerp(c2.1, end.1, frac)),
-        );
-        let r0 = (lerp(q0.0, q1.0, frac), lerp(q0.1, q1.1, frac));
-        let r1 = (lerp(q1.0, q2.0, frac), lerp(q1.1, q2.1, frac));
-        let s = (lerp(r0.0, r1.0, frac), lerp(r0.1, r1.1, frac));
-        out.push_str(&format!(" C {} {} {}", fmt3(q0), fmt3(r0), fmt3(s)));
-    }
-    out
+/// Local outline progress (0..1) for one traced layer at a point on the
+/// preloader's global drawing timeline.
+fn preload_layer_progress(elapsed_ms: f32, layer: &preload_logo::Layer) -> f32 {
+    let outline_t = (elapsed_ms / PRELOAD_OUTLINE_MS as f32).clamp(0.0, 1.0);
+    ((outline_t - layer.start) / (layer.end - layer.start)).clamp(0.0, 1.0)
 }
 
-/// Progressive reveal of the shield's check mark (two straight segments).
-/// Centre of the shield (and of the pupil dot); the spin pivots around it.
-const SHIELD_CENTER: Pt = (15.0, 14.0);
-
-/// Rotate `p` around `center` by `radians`.
-fn rotate_pt(p: Pt, center: Pt, radians: f32) -> Pt {
-    let (sin, cos) = radians.sin_cos();
-    let dx = p.0 - center.0;
-    let dy = p.1 - center.1;
-    (
-        center.0 + dx * cos - dy * sin,
-        center.1 + dx * sin + dy * cos,
-    )
+/// Solid fill opacity (0..1): a layer fills in after its outline closes.
+fn preload_layer_fill(elapsed_ms: f32, layer: &preload_logo::Layer) -> f32 {
+    let layer_done_ms = layer.end * PRELOAD_OUTLINE_MS as f32;
+    ((elapsed_ms - layer_done_ms) / PRELOAD_FILL_FADE_MS as f32).clamp(0.0, 1.0)
 }
 
-/// Turn a polyline into a path command string, optionally rotated around the
-/// shield centre (the check mark spins together with the outline).
-fn path_from_points(points: &[Pt], degrees: f32) -> String {
-    if points.is_empty() {
-        return String::new();
-    }
-    let radians = degrees.to_radians();
-    let mut out = String::new();
-    for (i, p) in points.iter().enumerate() {
-        let rp = rotate_pt(*p, SHIELD_CENTER, radians);
-        if i == 0 {
-            out.push_str(&format!("M {} {}", rp.0, rp.1));
-        } else {
-            out.push_str(&format!(" L {} {}", rp.0, rp.1));
+fn set_preload_layer(app: &AppWindow, index: usize, path: String, fill: f32) {
+    debug_assert!(
+        preload_logo::LAYERS
+            .get(index)
+            .is_some_and(|layer| !layer.name.is_empty()),
+        "unexpected preloader layer {index}"
+    );
+    let path = SharedString::from(path);
+    match index {
+        0 => {
+            app.set_preload_slate_path(path);
+            app.set_preload_slate_fill(fill);
         }
+        1 => {
+            app.set_preload_green_path(path);
+            app.set_preload_green_fill(fill);
+        }
+        2 => {
+            app.set_preload_white_path(path);
+            app.set_preload_white_fill(fill);
+        }
+        3 => {
+            app.set_preload_steel_path(path);
+            app.set_preload_steel_fill(fill);
+        }
+        4 => {
+            app.set_preload_cyan_path(path);
+            app.set_preload_cyan_fill(fill);
+        }
+        _ => debug_assert!(false, "unexpected preloader layer {index}"),
     }
-    out
 }
 
-/// Check-mark polyline revealed by `progress` in [0, 1].
-fn shield_check_points(progress: f32) -> Vec<Pt> {
-    const A: Pt = (5.5, 12.0);
-    const MID: Pt = (9.0, 15.5);
-    const B: Pt = (14.0, 7.5);
-    let progress = progress.clamp(0.0, 1.0);
-    if progress <= 0.0 {
-        return Vec::new();
+/// Push one frame of the real Yata logo tracing to the UI.
+///
+/// Layers are drawn in order from the traced contours: the current layer
+/// grows its stroke along the contour path, and each finished layer fades
+/// its solid fill in while the next one starts tracing.
+fn apply_preload_frame(app: &AppWindow, elapsed_ms: f32) {
+    for (index, layer) in preload_logo::LAYERS.iter().enumerate() {
+        let progress = preload_layer_progress(elapsed_ms, layer);
+        let path = preload_logo::outline_path(layer, progress);
+        let fill = preload_layer_fill(elapsed_ms, layer);
+        set_preload_layer(app, index, path, fill);
     }
-    if progress >= 1.0 {
-        return vec![A, MID, B];
-    }
-    if progress <= 0.5 {
-        let t = progress * 2.0;
-        return vec![A, (A.0 + (MID.0 - A.0) * t, A.1 + (MID.1 - A.1) * t)];
-    }
-    let t = progress * 2.0 - 1.0;
-    vec![
-        A,
-        MID,
-        (MID.0 + (B.0 - MID.0) * t, MID.1 + (B.1 - MID.1) * t),
-    ]
-}
-
-fn shield_check_path(progress: f32) -> String {
-    path_from_points(&shield_check_points(progress), 0.0)
-}
-
-/// Full shield outline rotated by `degrees` — bezier control points rotate
-/// affinely, so the rotated curve is exact, not an approximation.
-fn shield_outline_rotated(degrees: f32) -> String {
-    let radians = degrees.to_radians();
-    let fmt = |p: Pt| {
-        let rp = rotate_pt(p, SHIELD_CENTER, radians);
-        format!("{} {}", rp.0, rp.1)
-    };
-    let mut out = format!("M {}", fmt(SHIELD_START));
-    for (c1, c2, end) in SHIELD_SEGMENTS {
-        out.push_str(&format!(" C {} {} {}", fmt(c1), fmt(c2), fmt(end)));
-    }
-    out
+    let total_ms = (PRELOAD_OUTLINE_MS + PRELOAD_FILL_FADE_MS) as f32;
+    app.set_preload_progress((elapsed_ms / total_ms).clamp(0.0, 1.0));
 }
 
 fn cpu_percent_from_load() -> u8 {
@@ -2631,6 +2573,149 @@ fn set_host(ui: &AppWindow, state: &State) {
     ui.set_version_text(format!("v{VERSION}").into());
 }
 
+/// Runs the launch preloader timeline once the window is actually mapped.
+///
+/// The timers in here are measured from the moment the window becomes visible.
+/// Registering them before the window is shown made the whole sequence expire
+/// while Slint was still mapping the window, so the user never saw it.
+fn start_preloader(ui: &AppWindow) {
+    // The real Yata mark traces itself layer by layer, then lifts, drops with
+    // a full spin, bounces to a rest with the name written underneath, holds
+    // briefly, and fades into the app. All steps are timed single shots; the
+    // bounce motion itself is animated by the phase states in app.slint.
+    let weak = ui.as_weak();
+    let draw_total = PRELOAD_OUTLINE_MS + PRELOAD_FILL_FADE_MS;
+
+    // Phase 1: trace the logo contours bit by bit, filling each layer as soon
+    // as its outline closes.
+    slint::Timer::single_shot(Duration::from_millis(PRELOAD_DRAW_START), {
+        let weak = weak.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            app.set_preload_phase(1);
+            apply_preload_frame(&app, 0.0);
+
+            let timer_slot: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
+            *timer_slot.borrow_mut() = Some(slint::Timer::default());
+            let cb_slot = timer_slot.clone();
+            let cb_weak = weak.clone();
+            let started = Instant::now();
+            let draw_total = draw_total as f32;
+            if let Some(timer) = timer_slot.borrow().as_ref() {
+                timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(16),
+                    move || {
+                        let elapsed = started.elapsed().as_millis() as f32;
+                        if let Some(app) = cb_weak.upgrade() {
+                            apply_preload_frame(&app, elapsed.min(draw_total));
+                        }
+                        if elapsed >= draw_total {
+                            if let Some(timer) = cb_slot.borrow().as_ref() {
+                                timer.stop();
+                            }
+                        }
+                    },
+                );
+            };
+        }
+    });
+
+    // Phase 2: the finished mark lifts in anticipation and the written name
+    // fades in underneath; the outline strokes hand over to the solid fills.
+    let bounce_start = PRELOAD_DRAW_START + draw_total + PRELOAD_HOLD_AFTER_DRAW_MS;
+    slint::Timer::single_shot(Duration::from_millis(bounce_start), {
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_preload_phase(2);
+                app.set_preload_outline_opacity(0.0);
+                app.set_preload_text_opacity(1.0);
+                app.set_preload_progress(1.0);
+            }
+        }
+    });
+
+    // Phase 3: drop with a full spin; a short-lived repeated timer re-renders
+    // the rotation each frame until the mark lands.
+    let drop_start = bounce_start + PRELOAD_LIFT_MS;
+    slint::Timer::single_shot(Duration::from_millis(drop_start), {
+        let weak = weak.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            app.set_preload_phase(3);
+
+            let timer_slot: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
+            *timer_slot.borrow_mut() = Some(slint::Timer::default());
+            let cb_slot = timer_slot.clone();
+            let cb_weak = weak.clone();
+            let started = Instant::now();
+            if let Some(timer) = timer_slot.borrow().as_ref() {
+                timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(16),
+                    move || {
+                        let elapsed = started.elapsed().as_millis() as f32;
+                        let drop_ms = PRELOAD_DROP_MS as f32;
+                        let rotation = if elapsed < drop_ms {
+                            let u = elapsed / drop_ms;
+                            -360.0 * (1.0 - u * u)
+                        } else {
+                            0.0
+                        };
+                        if let Some(app) = cb_weak.upgrade() {
+                            app.set_preload_spin(rotation);
+                        }
+                        if elapsed >= drop_ms {
+                            if let Some(timer) = cb_slot.borrow().as_ref() {
+                                timer.stop();
+                            }
+                        }
+                    },
+                );
+            };
+        }
+    });
+
+    // Landing, two diminishing bounces, then settled / "Protection ready".
+    let land = drop_start + PRELOAD_DROP_MS;
+    let schedule: [(u64, i32); 5] = [(0, 4), (240, 5), (430, 6), (580, 7), (710, 8)];
+    for (delay, phase) in schedule {
+        let weak = weak.clone();
+        slint::Timer::single_shot(Duration::from_millis(land + delay), move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_preload_phase(phase);
+            }
+        });
+    }
+
+    // Hold the ready state briefly, then fade the overlay away to the app.
+    let ready = land + 710;
+    slint::Timer::single_shot(Duration::from_millis(ready + PRELOAD_FADE_DELAY_MS), {
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_preload_fading(true);
+            }
+        }
+    });
+    slint::Timer::single_shot(
+        Duration::from_millis(ready + PRELOAD_FADE_DELAY_MS + PRELOAD_FADE_MS),
+        {
+            let weak = weak.clone();
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.set_preload_visible(false);
+                }
+            }
+        },
+    );
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
 
@@ -2639,129 +2724,6 @@ fn main() -> Result<(), slint::PlatformError> {
         set_host(&ui, &state);
         refresh_all(&ui, &state);
     });
-
-    {
-        // Launch preloader: the logo redraws itself stroke by stroke, then
-        // drops with a full spin, bounces to a rest, shows the status text
-        // and fades out. All steps are timed single shots; the motion itself
-        // is animated by the phase states in app.slint.
-        let weak = ui.as_weak();
-
-        // Phase 1: draw the shield outline stroke by stroke.
-        slint::Timer::single_shot(Duration::from_millis(PRELOAD_DRAW_START), {
-            let weak = weak.clone();
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.set_preload_phase(1);
-                    app.set_preload_text_opacity(1.0);
-                }
-            }
-        });
-        for step in 1..=PRELOAD_DRAW_STEPS {
-            let weak = weak.clone();
-            let progress = step as f32 / PRELOAD_DRAW_STEPS as f32;
-            slint::Timer::single_shot(
-                Duration::from_millis(PRELOAD_DRAW_START + step * PRELOAD_DRAW_STEP_MS),
-                move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.set_preload_outer_path(shield_outline_path(progress).into());
-                    }
-                },
-            );
-        }
-
-        // Phase 2: drop with a full spin while the progress bar fills and
-        // the check mark draws itself. A short-lived repeated timer re-renders
-        // the vector paths per frame with the rotation applied; it stops once
-        // the spin and the check reveal are both complete.
-        let drop_start = PRELOAD_DRAW_START + PRELOAD_DRAW_STEPS * PRELOAD_DRAW_STEP_MS + 80;
-        {
-            let timer_slot: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
-            *timer_slot.borrow_mut() = Some(slint::Timer::default());
-            let cb_slot = timer_slot.clone();
-            slint::Timer::single_shot(Duration::from_millis(drop_start), {
-                let weak = weak.clone();
-                let slot = timer_slot.clone();
-                move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.set_preload_phase(2);
-                        app.set_preload_progress(1.0);
-                    }
-                    let guard = slot.borrow();
-                    let Some(timer) = guard.as_ref() else {
-                        return;
-                    };
-                    let cb_weak = weak.clone();
-                    let started = Instant::now();
-                    timer.start(
-                        slint::TimerMode::Repeated,
-                        Duration::from_millis(16),
-                        move || {
-                            let t = started.elapsed().as_millis() as f32;
-                            let rotation = if t < PRELOAD_DROP_MS as f32 {
-                                let u = t / PRELOAD_DROP_MS as f32;
-                                -360.0 * (1.0 - u * u)
-                            } else {
-                                0.0
-                            };
-                            let tail_t = ((t - PRELOAD_TAIL_DELAY_MS as f32)
-                                / PRELOAD_TAIL_MS as f32)
-                                .clamp(0.0, 1.0);
-                            if let Some(app) = cb_weak.upgrade() {
-                                app.set_preload_outer_path(shield_outline_rotated(rotation).into());
-                                app.set_preload_tail_path(
-                                    path_from_points(&shield_check_points(tail_t), rotation).into(),
-                                );
-                            }
-                            if t >= (PRELOAD_TAIL_DELAY_MS + PRELOAD_TAIL_MS) as f32 {
-                                if let Some(timer) = cb_slot.borrow().as_ref() {
-                                    timer.stop();
-                                }
-                                if let Some(app) = cb_weak.upgrade() {
-                                    app.set_preload_outer_path(shield_outline_path(1.0).into());
-                                    app.set_preload_tail_path(shield_check_path(1.0).into());
-                                }
-                            }
-                        },
-                    );
-                }
-            });
-        }
-
-        // Landing, two diminishing bounces, then "Protection ready".
-        let land = drop_start + PRELOAD_DROP_MS;
-        let schedule: [(u64, i32); 5] = [(0, 3), (280, 4), (500, 5), (680, 6), (830, 7)];
-        for (delay, phase) in schedule {
-            let weak = weak.clone();
-            slint::Timer::single_shot(Duration::from_millis(land + delay), move || {
-                if let Some(app) = weak.upgrade() {
-                    if phase == 3 {
-                        app.set_preload_pupil_opacity(1.0);
-                    }
-                    app.set_preload_phase(phase);
-                }
-            });
-        }
-
-        // Hold the ready state briefly, then fade the overlay away.
-        let ready = land + 830;
-        slint::Timer::single_shot(Duration::from_millis(ready + 700), {
-            let weak = weak.clone();
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.set_preload_fading(true);
-                }
-            }
-        });
-        slint::Timer::single_shot(Duration::from_millis(ready + 1080), {
-            let weak = weak.clone();
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.set_preload_visible(false);
-                }
-            }
-        });
-    }
 
     {
         let weak = ui.as_weak();
@@ -3481,6 +3443,18 @@ fn main() -> Result<(), slint::PlatformError> {
         start_scan(&ui, &mut state);
     });
 
+    // Schedule the preloader from inside the running event loop. The timeline
+    // must only start once Slint has mapped the window, otherwise the whole
+    // animation can elapse behind window creation and never be seen.
+    {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(app) = weak.upgrade() {
+                start_preloader(&app);
+            }
+        });
+    }
+
     ui.run()
 }
 
@@ -3489,29 +3463,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shield_outline_draws_progressively() {
-        assert_eq!(shield_outline_path(0.0), "");
-        assert_eq!(shield_outline_path(-1.0), "");
-        let full = shield_outline_path(1.0);
-        assert_eq!(full.matches(" C ").count(), 4);
-        assert!(full.starts_with("M 2 14"));
-        assert!(full.ends_with("2 14"));
-        let half = shield_outline_path(0.5);
-        assert_eq!(half.matches(" C ").count(), 2);
-        let eighth = shield_outline_path(0.125);
-        assert_eq!(eighth.matches(" C ").count(), 1);
-        assert!(eighth.contains("C 2.000 10.000"));
-    }
+    fn preload_timeline_traces_then_fills_each_layer() {
+        let layers = preload_logo::LAYERS;
+        assert_eq!(layers.len(), 5);
+        assert_eq!(layers[0].name, "slate");
+        assert_eq!(layers[4].name, "cyan");
 
-    #[test]
-    fn shield_check_draws_progressively() {
-        assert_eq!(shield_check_path(0.0), "");
-        assert_eq!(shield_check_path(1.0), "M 5.5 12 L 9 15.5 L 14 7.5");
-        let quarter = shield_check_path(0.25);
-        assert!(quarter.starts_with("M 5.5 12 L "));
-        assert!(!quarter.contains("15.5 L"));
-        let three_quarters = shield_check_path(0.75);
-        assert!(three_quarters.contains("L 9 15.5 L "));
+        // Early in the timeline the slate outline is partial and nothing has
+        // filled yet.
+        let early_ms = 120.0;
+        let slate_progress = preload_layer_progress(early_ms, &layers[0]);
+        assert!(slate_progress > 0.0 && slate_progress < 1.0);
+        let partial = preload_logo::outline_path(&layers[0], slate_progress);
+        let full = preload_logo::fill_path(&layers[0]);
+        assert!(!partial.is_empty());
+        assert!(partial.len() < full.len());
+        assert_eq!(preload_layer_fill(early_ms, &layers[0]), 0.0);
+        assert_eq!(preload_layer_progress(early_ms, &layers[4]), 0.0);
+
+        // Once a layer's outline closes its fill begins fading in, and the
+        // next layer is already tracing.
+        let slate_end_ms = layers[0].end * PRELOAD_OUTLINE_MS as f32;
+        assert_eq!(preload_layer_progress(slate_end_ms, &layers[0]), 1.0);
+        assert_eq!(preload_layer_fill(slate_end_ms, &layers[0]), 0.0);
+        assert!(preload_layer_progress(slate_end_ms + 10.0, &layers[1]) > 0.0);
+        assert!(
+            preload_layer_fill(slate_end_ms + PRELOAD_FILL_FADE_MS as f32 * 0.5, &layers[0]) >= 0.5
+        );
+
+        // By the end of the drawing window every layer is fully traced and
+        // opaque.
+        let done_ms = (PRELOAD_OUTLINE_MS + PRELOAD_FILL_FADE_MS) as f32;
+        for layer in layers {
+            assert_eq!(preload_layer_progress(done_ms, layer), 1.0);
+            assert_eq!(preload_layer_fill(done_ms, layer), 1.0);
+        }
     }
 
     #[test]
