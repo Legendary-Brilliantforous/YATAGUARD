@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +24,14 @@ const MAX_DETAILS: usize = 80;
 const COMMAND_TIMEOUT_SECS: u64 = 5;
 const OVERALL_TIMEOUT_SECS: u64 = 120;
 const HISTORY_LEN: usize = 30;
+
+// Launch preloader timeline (milliseconds from startup).
+const PRELOAD_DRAW_START: u64 = 60;
+const PRELOAD_DRAW_STEPS: u64 = 22;
+const PRELOAD_DRAW_STEP_MS: u64 = 26;
+const PRELOAD_TAIL_DELAY_MS: u64 = 150;
+const PRELOAD_TAIL_MS: u64 = 720;
+const PRELOAD_DROP_MS: u64 = 500;
 
 /// Set once the user explicitly uses our maximize/restore control so the
 /// startup restore watch never fights a deliberate choice.
@@ -43,6 +52,7 @@ struct State {
     host: HostInfo,
     processes: Vec<ProcessItem>,
     startup_items: Vec<StartupItem>,
+    startup_entries: Vec<yata_core::startup::StartupEntry>,
     update_items: Vec<UpdateItem>,
     resource_items: Vec<ResourceItem>,
     settings_items: Vec<ResourceItem>,
@@ -107,6 +117,7 @@ impl State {
             host: HostInfo::detect(),
             processes: Vec::new(),
             startup_items: Vec::new(),
+            startup_entries: Vec::new(),
             update_items: Vec::new(),
             resource_items: Vec::new(),
             settings_items: Vec::new(),
@@ -231,6 +242,134 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     } else {
         format!("{count} {many}")
     }
+}
+
+// ---------------------------------------------------------------------------
+// Launch preloader geometry
+// ---------------------------------------------------------------------------
+
+type Pt = (f32, f32);
+
+const SHIELD_START: Pt = (2.0, 14.0);
+/// The four cubic bezier segments of the shield outline, in draw order.
+const SHIELD_SEGMENTS: [(Pt, Pt, Pt); 4] = [
+    ((2.0, 6.0), (10.0, 2.0), (15.0, 2.0)),
+    ((20.0, 2.0), (28.0, 6.0), (28.0, 14.0)),
+    ((28.0, 22.0), (20.0, 26.0), (15.0, 26.0)),
+    ((10.0, 26.0), (2.0, 22.0), (2.0, 14.0)),
+];
+
+/// Progressive reveal of the shield outline for the launch preloader.
+///
+/// `progress` in [0, 1] draws the four bezier segments in order; the final
+/// segment is cut with an exact De Casteljau subdivision so the visible
+/// stroke always ends on the true curve.
+fn shield_outline_path(progress: f32) -> String {
+    let fmt = |p: Pt| format!("{} {}", p.0, p.1);
+    let fmt3 = |p: Pt| format!("{:.3} {:.3}", p.0, p.1);
+    let progress = progress.clamp(0.0, 1.0);
+    if progress <= 0.0 {
+        return String::new();
+    }
+    let done = (progress * SHIELD_SEGMENTS.len() as f32) as usize;
+    let frac = progress * SHIELD_SEGMENTS.len() as f32 - done as f32;
+    let mut out = format!("M {}", fmt(SHIELD_START));
+    let mut start = SHIELD_START;
+    for (c1, c2, end) in SHIELD_SEGMENTS.iter().take(done) {
+        out.push_str(&format!(" C {} {} {}", fmt(*c1), fmt(*c2), fmt(*end)));
+        start = *end;
+    }
+    if done < SHIELD_SEGMENTS.len() && frac > 0.0 {
+        let (c1, c2, end) = SHIELD_SEGMENTS[done];
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let (q0, q1, q2) = (
+            (lerp(start.0, c1.0, frac), lerp(start.1, c1.1, frac)),
+            (lerp(c1.0, c2.0, frac), lerp(c1.1, c2.1, frac)),
+            (lerp(c2.0, end.0, frac), lerp(c2.1, end.1, frac)),
+        );
+        let r0 = (lerp(q0.0, q1.0, frac), lerp(q0.1, q1.1, frac));
+        let r1 = (lerp(q1.0, q2.0, frac), lerp(q1.1, q2.1, frac));
+        let s = (lerp(r0.0, r1.0, frac), lerp(r0.1, r1.1, frac));
+        out.push_str(&format!(" C {} {} {}", fmt3(q0), fmt3(r0), fmt3(s)));
+    }
+    out
+}
+
+/// Progressive reveal of the shield's check mark (two straight segments).
+/// Centre of the shield (and of the pupil dot); the spin pivots around it.
+const SHIELD_CENTER: Pt = (15.0, 14.0);
+
+/// Rotate `p` around `center` by `radians`.
+fn rotate_pt(p: Pt, center: Pt, radians: f32) -> Pt {
+    let (sin, cos) = radians.sin_cos();
+    let dx = p.0 - center.0;
+    let dy = p.1 - center.1;
+    (
+        center.0 + dx * cos - dy * sin,
+        center.1 + dx * sin + dy * cos,
+    )
+}
+
+/// Turn a polyline into a path command string, optionally rotated around the
+/// shield centre (the check mark spins together with the outline).
+fn path_from_points(points: &[Pt], degrees: f32) -> String {
+    if points.is_empty() {
+        return String::new();
+    }
+    let radians = degrees.to_radians();
+    let mut out = String::new();
+    for (i, p) in points.iter().enumerate() {
+        let rp = rotate_pt(*p, SHIELD_CENTER, radians);
+        if i == 0 {
+            out.push_str(&format!("M {} {}", rp.0, rp.1));
+        } else {
+            out.push_str(&format!(" L {} {}", rp.0, rp.1));
+        }
+    }
+    out
+}
+
+/// Check-mark polyline revealed by `progress` in [0, 1].
+fn shield_check_points(progress: f32) -> Vec<Pt> {
+    const A: Pt = (5.5, 12.0);
+    const MID: Pt = (9.0, 15.5);
+    const B: Pt = (14.0, 7.5);
+    let progress = progress.clamp(0.0, 1.0);
+    if progress <= 0.0 {
+        return Vec::new();
+    }
+    if progress >= 1.0 {
+        return vec![A, MID, B];
+    }
+    if progress <= 0.5 {
+        let t = progress * 2.0;
+        return vec![A, (A.0 + (MID.0 - A.0) * t, A.1 + (MID.1 - A.1) * t)];
+    }
+    let t = progress * 2.0 - 1.0;
+    vec![
+        A,
+        MID,
+        (MID.0 + (B.0 - MID.0) * t, MID.1 + (B.1 - MID.1) * t),
+    ]
+}
+
+fn shield_check_path(progress: f32) -> String {
+    path_from_points(&shield_check_points(progress), 0.0)
+}
+
+/// Full shield outline rotated by `degrees` — bezier control points rotate
+/// affinely, so the rotated curve is exact, not an approximation.
+fn shield_outline_rotated(degrees: f32) -> String {
+    let radians = degrees.to_radians();
+    let fmt = |p: Pt| {
+        let rp = rotate_pt(p, SHIELD_CENTER, radians);
+        format!("{} {}", rp.0, rp.1)
+    };
+    let mut out = format!("M {}", fmt(SHIELD_START));
+    for (c1, c2, end) in SHIELD_SEGMENTS {
+        out.push_str(&format!(" C {} {} {}", fmt(c1), fmt(c2), fmt(end)));
+    }
+    out
 }
 
 fn cpu_percent_from_load() -> u8 {
@@ -675,53 +814,22 @@ fn read_processes(prev: &HashMap<i32, u64>) -> (Vec<ProcessItem>, HashMap<i32, u
     (processes, next, count)
 }
 
-fn scan_startup_items() -> Vec<StartupItem> {
-    let mut items = Vec::new();
-    let mut dirs = vec![PathBuf::from("/etc/xdg/autostart")];
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(PathBuf::from(home).join(".config/autostart"));
-    }
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten().take(80) {
-            let path = entry.path();
-            if path.extension().and_then(|v| v.to_str()) != Some("desktop") {
-                continue;
-            }
-            let text = fs::read_to_string(&path).unwrap_or_default();
-            let name = text
-                .lines()
-                .find(|l| l.starts_with("Name="))
-                .and_then(|l| l.split_once('=').map(|(_, v)| v.to_string()))
-                .unwrap_or_else(|| {
-                    path.file_name()
-                        .and_then(|v| v.to_str())
-                        .unwrap_or("Startup app")
-                        .to_string()
-                });
-            let hidden = text.lines().any(|l| {
-                l.eq_ignore_ascii_case("Hidden=true")
-                    || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
-            });
-            items.push(StartupItem {
-                name: name.clone().into(),
-                source: path.display().to_string().into(),
-                state: if hidden { "disabled" } else { "enabled" }.into(),
-                impact: if name.to_lowercase().contains("telemetry")
-                    || name.to_lowercase().contains("update")
-                {
-                    "low"
-                } else {
-                    "medium"
-                }
-                .into(),
-            });
-        }
-    }
-    items.sort_by(|a, b| a.name.cmp(&b.name));
-    items
+/// Re-read startup entries (XDG autostart + user services) and mirror them
+/// into the GUI model, keeping the canonical entries for toggle previews.
+fn refresh_startup_data(state: &mut State) {
+    let entries = yata_core::startup::list_startup_entries();
+    state.startup_items = entries
+        .iter()
+        .map(|entry| StartupItem {
+            id: entry.id.clone().into(),
+            name: entry.name.clone().into(),
+            source: entry.source.clone().into(),
+            kind: entry.kind.clone().into(),
+            state: if entry.enabled { "enabled" } else { "disabled" }.into(),
+            impact: entry.impact.clone().into(),
+        })
+        .collect();
+    state.startup_entries = entries;
 }
 
 fn installed_package_versions() -> std::collections::HashMap<String, String> {
@@ -2533,26 +2641,124 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     {
+        // Launch preloader: the logo redraws itself stroke by stroke, then
+        // drops with a full spin, bounces to a rest, shows the status text
+        // and fades out. All steps are timed single shots; the motion itself
+        // is animated by the phase states in app.slint.
         let weak = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(50), move || {
-            if let Some(app) = weak.upgrade() {
-                app.set_preload_outer_path("M 2 14 C 2 6 10 2 15 2 C 20 2 28 6 28 14 C 28 22 20 26 15 26 C 10 26 2 22 2 14 Z".into());
-                app.set_preload_tail_path("M 7 17 L 12 20".into());
-                app.set_preload_text_opacity(1.0);
-                app.set_preload_pupil_opacity(1.0);
-                app.set_preload_progress(1.0);
+
+        // Phase 1: draw the shield outline stroke by stroke.
+        slint::Timer::single_shot(Duration::from_millis(PRELOAD_DRAW_START), {
+            let weak = weak.clone();
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.set_preload_phase(1);
+                    app.set_preload_text_opacity(1.0);
+                }
             }
         });
-        let weak2 = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(780), move || {
-            if let Some(app) = weak2.upgrade() {
-                app.set_preload_lifted(false);
+        for step in 1..=PRELOAD_DRAW_STEPS {
+            let weak = weak.clone();
+            let progress = step as f32 / PRELOAD_DRAW_STEPS as f32;
+            slint::Timer::single_shot(
+                Duration::from_millis(PRELOAD_DRAW_START + step * PRELOAD_DRAW_STEP_MS),
+                move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_preload_outer_path(shield_outline_path(progress).into());
+                    }
+                },
+            );
+        }
+
+        // Phase 2: drop with a full spin while the progress bar fills and
+        // the check mark draws itself. A short-lived repeated timer re-renders
+        // the vector paths per frame with the rotation applied; it stops once
+        // the spin and the check reveal are both complete.
+        let drop_start = PRELOAD_DRAW_START + PRELOAD_DRAW_STEPS * PRELOAD_DRAW_STEP_MS + 80;
+        {
+            let timer_slot: Rc<RefCell<Option<slint::Timer>>> = Rc::new(RefCell::new(None));
+            *timer_slot.borrow_mut() = Some(slint::Timer::default());
+            let cb_slot = timer_slot.clone();
+            slint::Timer::single_shot(Duration::from_millis(drop_start), {
+                let weak = weak.clone();
+                let slot = timer_slot.clone();
+                move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_preload_phase(2);
+                        app.set_preload_progress(1.0);
+                    }
+                    let guard = slot.borrow();
+                    let Some(timer) = guard.as_ref() else {
+                        return;
+                    };
+                    let cb_weak = weak.clone();
+                    let started = Instant::now();
+                    timer.start(
+                        slint::TimerMode::Repeated,
+                        Duration::from_millis(16),
+                        move || {
+                            let t = started.elapsed().as_millis() as f32;
+                            let rotation = if t < PRELOAD_DROP_MS as f32 {
+                                let u = t / PRELOAD_DROP_MS as f32;
+                                -360.0 * (1.0 - u * u)
+                            } else {
+                                0.0
+                            };
+                            let tail_t = ((t - PRELOAD_TAIL_DELAY_MS as f32)
+                                / PRELOAD_TAIL_MS as f32)
+                                .clamp(0.0, 1.0);
+                            if let Some(app) = cb_weak.upgrade() {
+                                app.set_preload_outer_path(shield_outline_rotated(rotation).into());
+                                app.set_preload_tail_path(
+                                    path_from_points(&shield_check_points(tail_t), rotation).into(),
+                                );
+                            }
+                            if t >= (PRELOAD_TAIL_DELAY_MS + PRELOAD_TAIL_MS) as f32 {
+                                if let Some(timer) = cb_slot.borrow().as_ref() {
+                                    timer.stop();
+                                }
+                                if let Some(app) = cb_weak.upgrade() {
+                                    app.set_preload_outer_path(shield_outline_path(1.0).into());
+                                    app.set_preload_tail_path(shield_check_path(1.0).into());
+                                }
+                            }
+                        },
+                    );
+                }
+            });
+        }
+
+        // Landing, two diminishing bounces, then "Protection ready".
+        let land = drop_start + PRELOAD_DROP_MS;
+        let schedule: [(u64, i32); 5] = [(0, 3), (280, 4), (500, 5), (680, 6), (830, 7)];
+        for (delay, phase) in schedule {
+            let weak = weak.clone();
+            slint::Timer::single_shot(Duration::from_millis(land + delay), move || {
+                if let Some(app) = weak.upgrade() {
+                    if phase == 3 {
+                        app.set_preload_pupil_opacity(1.0);
+                    }
+                    app.set_preload_phase(phase);
+                }
+            });
+        }
+
+        // Hold the ready state briefly, then fade the overlay away.
+        let ready = land + 830;
+        slint::Timer::single_shot(Duration::from_millis(ready + 700), {
+            let weak = weak.clone();
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.set_preload_fading(true);
+                }
             }
         });
-        let weak3 = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(1450), move || {
-            if let Some(app) = weak3.upgrade() {
-                app.set_preload_visible(false);
+        slint::Timer::single_shot(Duration::from_millis(ready + 1080), {
+            let weak = weak.clone();
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.set_preload_visible(false);
+                }
             }
         });
     }
@@ -2606,7 +2812,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.overview = false;
                         state.view = "startup".to_string();
                         state.category = None;
-                        state.startup_items = scan_startup_items();
+                        refresh_startup_data(&mut state);
                     }
                     "protections" => {
                         state.overview = false;
@@ -3009,6 +3215,105 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Startup toggle review: show exactly what will change before applying.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_startup_toggle_review(move |id: SharedString, enable: bool| {
+            let id = id.to_string();
+            let entry = STATE.with(|s| {
+                s.borrow()
+                    .startup_entries
+                    .iter()
+                    .find(|e| e.id == id)
+                    .cloned()
+            });
+            if let Some(app) = weak.upgrade() {
+                match entry {
+                    Some(entry) => {
+                        app.set_pending_startup_id(id.into());
+                        app.set_pending_startup_enable(enable);
+                        app.set_pending_startup_title(
+                            format!(
+                                "{} \"{}\" at startup?",
+                                if enable { "Enable" } else { "Disable" },
+                                entry.name
+                            )
+                            .into(),
+                        );
+                        app.set_pending_startup_body(
+                            yata_core::startup::toggle_preview(&entry, enable).into(),
+                        );
+                        app.set_startup_confirm(true);
+                    }
+                    None => {
+                        app.set_notice(
+                            "That startup entry is no longer present; refreshing the list.".into(),
+                        );
+                        STATE.with(|s| {
+                            let mut state = s.borrow_mut();
+                            refresh_startup_data(&mut state);
+                            refresh_all(&app, &state);
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    // Restore the toggle visuals if the user cancels the review dialog.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_startup_refresh(move || {
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_startup_data(&mut state);
+                    refresh_all(&app, &state);
+                });
+            }
+        });
+    }
+
+    // Startup toggle execution. Only user-writable files are touched, so no
+    // administrator authentication is needed; it still runs on a background
+    // thread so the UI stays responsive.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_startup_apply(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.get_action_busy() {
+                app.set_notice("Another action is already running.".into());
+                return;
+            }
+            let id = app.get_pending_startup_id().to_string();
+            let enable = app.get_pending_startup_enable();
+            app.set_action_busy(true);
+            let weak2 = weak.clone();
+            std::thread::spawn(move || {
+                let result = yata_core::startup::set_startup_enabled(&id, enable);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak2.upgrade() {
+                        app.set_action_busy(false);
+                        match result {
+                            Ok(message) => {
+                                let prefix = if enable { "Enabled:" } else { "Disabled:" };
+                                app.set_notice(format!("{prefix} {message}").into());
+                                STATE.with(|s| {
+                                    let mut state = s.borrow_mut();
+                                    refresh_startup_data(&mut state);
+                                    refresh_all(&app, &state);
+                                });
+                            }
+                            Err(message) => {
+                                app.set_notice(format!("Startup change failed. {message}").into());
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     // Optional start view, handy for screenshots and demos:
     // YATA_GUARD_VIEW=all or a category key such as `access`.
     if let Ok(view) = std::env::var("YATA_GUARD_VIEW") {
@@ -3064,7 +3369,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.overview = false;
                     state.view = "startup".to_string();
                     state.category = None;
-                    state.startup_items = scan_startup_items();
+                    refresh_startup_data(&mut state);
                 }
                 "updates" => {
                     state.overview = false;
@@ -3182,6 +3487,32 @@ fn main() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shield_outline_draws_progressively() {
+        assert_eq!(shield_outline_path(0.0), "");
+        assert_eq!(shield_outline_path(-1.0), "");
+        let full = shield_outline_path(1.0);
+        assert_eq!(full.matches(" C ").count(), 4);
+        assert!(full.starts_with("M 2 14"));
+        assert!(full.ends_with("2 14"));
+        let half = shield_outline_path(0.5);
+        assert_eq!(half.matches(" C ").count(), 2);
+        let eighth = shield_outline_path(0.125);
+        assert_eq!(eighth.matches(" C ").count(), 1);
+        assert!(eighth.contains("C 2.000 10.000"));
+    }
+
+    #[test]
+    fn shield_check_draws_progressively() {
+        assert_eq!(shield_check_path(0.0), "");
+        assert_eq!(shield_check_path(1.0), "M 5.5 12 L 9 15.5 L 14 7.5");
+        let quarter = shield_check_path(0.25);
+        assert!(quarter.starts_with("M 5.5 12 L "));
+        assert!(!quarter.contains("15.5 L"));
+        let three_quarters = shield_check_path(0.75);
+        assert!(three_quarters.contains("L 9 15.5 L "));
+    }
 
     #[test]
     fn ring_arc_shapes() {

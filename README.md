@@ -160,9 +160,15 @@ background thread, so the UI stays responsive). The window has:
 * the check list for the current view, sorted worst-first;
 * a detail panel with the evidence, why it matters, the recommended fix,
   references and tags for the selected check;
+* a **Startup Apps** screen listing XDG autostart entries and user services;
+  each entry can be disabled or re-enabled through a review dialog that shows
+  the exact change first (user files only — nothing is uninstalled);
 * **Export report** (writes `scan-<timestamp>.json` and `latest.json` under
   `$XDG_DATA_HOME/yata-guard/reports`, defaulting to
   `~/.local/share/yata-guard/reports`) and **Stop** to cancel a running scan.
+
+On launch the Yata shield redraws itself stroke by stroke, drops into place
+with a spin and a couple of bounces while the first scan starts.
 
 A notice banner reports export paths and scan state. The app auto-selects the
 highest-priority finding after a scan.

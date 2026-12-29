@@ -555,6 +555,7 @@ component PreloaderLogo inherits Rectangle {
         commands: "M 15 11.5 A 2.5 2.5 0 1 0 15 16.5 A 2.5 2.5 0 1 0 15 11.5 Z";
         fill: Theme.accent-bright;
         opacity: root.pupil-opacity;
+        animate opacity { duration: 200ms; }
     }
 }
 
@@ -985,6 +986,13 @@ export component AppWindow inherits Window {
     in-out property <bool> action-busy: false;
     in-out property <bool> updating: false;
 
+    // Startup enable/disable confirmation flow
+    in-out property <bool> startup-confirm: false;
+    in-out property <string> pending-startup-id: "";
+    in-out property <bool> pending-startup-enable: false;
+    in-out property <string> pending-startup-title: "";
+    in-out property <string> pending-startup-body: "";
+
     // Network workspace
     in-out property <[ConnectionItem]> connections: [];
     in-out property <string> connection-search: "";
@@ -1030,13 +1038,17 @@ export component AppWindow inherits Window {
     in-out property <bool> close-confirm: false;
 
     // ---- Launch preloader -------------------------------------------------
+    // Phases: 0-1 draw the outline stroke by stroke, 2 drop with a full
+    // spin, 3-6 landing bounces, >=7 settled ("Protection ready").
     in-out property <bool> preload-visible: true;
-    in-out property <bool> preload-lifted: true;
+    in-out property <bool> preload-fading: false;
+    in-out property <int> preload-phase: 0;
     in-out property <float> preload-progress: 0.0;
     in-out property <float> preload-text-opacity: 0.0;
     in-out property <float> preload-pupil-opacity: 0.0;
     in-out property <string> preload-outer-path: "";
     in-out property <string> preload-tail-path: "";
+    animate preload-progress { duration: 1450ms; easing: ease-in-out; }
 
     // ---- Actions back to Rust ---------------------------------------------
     callback request-scan();
@@ -1050,6 +1062,9 @@ export component AppWindow inherits Window {
     callback request-fix(string);
     callback request-update-review();
     callback request-update();
+    callback request-startup-toggle-review(string, bool);
+    callback request-startup-apply();
+    callback request-startup-refresh();
     callback request-refresh-live();
     callback window-minimize();
     callback window-toggle-maximize();
@@ -4227,7 +4242,7 @@ export component AppWindow inherits Window {
 
                             HorizontalLayout {
                                 spacing: 10px;
-                                StatTile { label: "STARTUP ENTRIES"; value: root.startup-total; detail: "Desktop autostart files found"; accent: Theme.blue; }
+                                StatTile { label: "STARTUP ENTRIES"; value: root.startup-total; detail: "Autostart entries and user services"; accent: Theme.blue; }
                                 StatTile { label: "ENABLED"; value: root.startup-enabled; detail: "Will launch automatically"; accent: Theme.green; }
                                 StatTile { label: "REVIEW SUGGESTED"; value: root.startup-review; detail: "Medium or high impact entries"; accent: Theme.amber; }
                             }
@@ -4253,10 +4268,27 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                         spacing: 2px;
                                         Text { text: item.name; color: Theme.text; font-family: "Inter"; font-size: 12px; font-weight: 600; overflow: elide; }
-                                        Text { text: item.source; color: Theme.mute; font-family: "DejaVu Sans Mono"; font-size: 9.5px; overflow: elide; }
+                                        Text { text: (item.kind == "service" ? "user service · " : "autostart · ") + item.source; color: Theme.mute; font-family: "DejaVu Sans Mono"; font-size: 9.5px; overflow: elide; }
                                     }
                                     Chip { label: item.state == "enabled" ? "ENABLED" : "DISABLED"; fg: item.state == "enabled" ? Theme.green : Theme.mute; bordered: false; }
                                     Chip { label: item.impact + " impact"; fg: item.impact == "high" ? Theme.red : (item.impact == "medium" ? Theme.amber : Theme.dim); bordered: false; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ToggleSwitch {
+                                                checked: item.state == "enabled";
+                                                usable: !root.action-busy;
+                                                accessible-name: (item.state == "enabled" ? "Disable " : "Enable ") + item.name + " at startup";
+                                                toggled => {
+                                                    if (!root.action-busy) {
+                                                        root.request-startup-toggle-review(item.id, item.state != "enabled");
+                                                    }
+                                                }
+                                            }
+                                            Text { text: item.state == "enabled" ? "ON" : "OFF"; color: item.state == "enabled" ? Theme.accent : Theme.mute; font-family: "Inter"; font-size: 9px; font-weight: 700; width: 22px; vertical-alignment: center; }
+                                        }
+                                    }
                                 }
                             }
 
@@ -4269,8 +4301,8 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     spacing: 4px;
-                                    Text { text: "No desktop startup entries found"; color: Theme.text; font-family: "Inter"; font-size: 12.5px; font-weight: 600; horizontal-alignment: center; }
-                                    Text { text: "Checked /etc/xdg/autostart and ~/.config/autostart."; color: Theme.mute; font-family: "Inter"; font-size: 10px; horizontal-alignment: center; }
+                                    Text { text: "No startup entries found"; color: Theme.text; font-family: "Inter"; font-size: 12.5px; font-weight: 600; horizontal-alignment: center; }
+                                    Text { text: "Checked /etc/xdg/autostart, ~/.config/autostart and ~/.config/systemd/user."; color: Theme.mute; font-family: "Inter"; font-size: 10px; horizontal-alignment: center; }
                                 }
                             }
                         }
@@ -4854,6 +4886,25 @@ export component AppWindow inherits Window {
         cancel => { root.update-confirm = false; }
     }
 
+    if root.startup-confirm : ConfirmDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: root.pending-startup-title;
+        body: root.pending-startup-body;
+        confirm-label: root.pending-startup-enable ? "Enable at startup" : "Disable at startup";
+        cancel-label: "Cancel";
+        confirm => {
+            root.startup-confirm = false;
+            root.request-startup-apply();
+        }
+        cancel => {
+            root.startup-confirm = false;
+            root.request-startup-refresh();
+        }
+    }
+
     if root.close-confirm : ConfirmDialog {
         x: 0;
         y: 0;
@@ -4873,6 +4924,8 @@ export component AppWindow inherits Window {
     // ---- Launch preloader --------------------------------------------------
     if root.preload-visible : Rectangle {
         x: 0; y: 0; width: 100%; height: 100%;
+        opacity: root.preload-fading ? 0.0 : 1.0;
+        animate opacity { duration: 320ms; easing: ease-in; }
         background: @linear-gradient(145deg, #060C15 0%, #0A1524 48%, #07101B 100%);
 
         // Subtle ambient halo around the brand mark.
@@ -4904,11 +4957,37 @@ export component AppWindow inherits Window {
 
                 PreloaderLogo {
                     x: (parent.width - self.width) / 2;
-                    y: root.preload-lifted ? -72px : 30px;
                     outer-path: root.preload-outer-path;
                     tail-path: root.preload-tail-path;
                     pupil-opacity: root.preload-pupil-opacity;
-                    animate y { duration: 620ms; easing: ease-out; }
+                    states [
+                        lifted when root.preload-phase <= 1: {
+                            y: -72px;
+                        }
+                        dropping when root.preload-phase == 2: {
+                            y: 30px;
+                            in { animate y { duration: 500ms; easing: ease-in; } }
+                        }
+                        bounce-up when root.preload-phase == 3: {
+                            y: -26px;
+                            in { animate y { duration: 280ms; easing: ease-out; } }
+                        }
+                        fall-1 when root.preload-phase == 4: {
+                            y: 30px;
+                            in { animate y { duration: 220ms; easing: ease-in; } }
+                        }
+                        bounce-up-2 when root.preload-phase == 5: {
+                            y: -10px;
+                            in { animate y { duration: 180ms; easing: ease-out; } }
+                        }
+                        fall-2 when root.preload-phase == 6: {
+                            y: 30px;
+                            in { animate y { duration: 150ms; easing: ease-in; } }
+                        }
+                        settled when root.preload-phase >= 7: {
+                            y: 30px;
+                        }
+                    ]
                 }
             }
 
@@ -4949,7 +5028,7 @@ export component AppWindow inherits Window {
             }
             Rectangle { height: 9px; background: transparent; }
             Text {
-                text: root.preload-lifted ? "Drawing protection" : "Protection ready";
+                text: root.preload-phase >= 7 ? "Protection ready" : "Drawing protection";
                 color: Theme.mute;
                 font-family: "Inter";
                 font-size: 9.5px;
