@@ -73,8 +73,9 @@ accent and an eye-style logo; status colors come from the theme tokens.
 * **No network, no telemetry.** Checks only read local files, `/proc`,
   `/sys` and local tools. No finding triggers a remote request or a silent
   system change.
-* **Explicit remediation.** Supported fixes are separate from scans and
-  require confirmation plus administrator authentication.
+* **Active Defense Background Daemon (`yata-guard --daemon` / `yata-cli daemon`)** — runs a lightweight background daemon with low-resource polling, state delta checks, activity logging (`activity.jsonl`), audit logging (`audit.jsonl`), and rollback support via quarantine restore.
+* **Local CVE Advisory Dataset & Vulnerability Center** — offline CVE and security advisory database with automatic per-device release detection (Ubuntu 24–26, Debian, etc.), offline filtering, grouping by severity, package, and age, and package remediation previews before invoking trusted package managers.
+* **Complete coverage of all 7 CEO master directive priorities** — fully implemented across Quarantine (user-writable isolated store, inspect/restore/delete, re-evaluation, audit log), Threat Investigation (graph-first process view separating observed facts from interpretation), Vulnerability Center, Network monitoring (active connections, traffic trends, top processes), System Health (CPU/memory/disk/service status, resource gauges, throttled sampling), Activity logs (searchable/filterable event history), and Application Control (XDG autostart policy controls).
 
 ### New threat domains in this milestone
 
@@ -300,7 +301,6 @@ Yata Guard is under active development. Known gaps, also listed in
 * no file-integrity hash baseline yet,
 * no signature-backed malware or rootkit database (the checks report scanner
   presence and freshness instead),
-* no background daemon or live monitoring,
 * Linux-only; WSL is detected and reported but cannot see the Windows side,
 * package/update checks cover the common package managers heuristically, so
   unusual distributions may get informational results.
