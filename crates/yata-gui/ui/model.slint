@@ -120,3 +120,25 @@ export struct CveItem {
     date: string,
     description: string,
 }
+
+export struct ActivityItem {
+    key: int,
+    timestamp: string,
+    kind: string,
+    severity: string,
+    source: string,
+    summary: string,
+    detail: string,
+    link: string,
+}
+
+export struct AppItem {
+    key: int,
+    name: string,
+    exec: string,
+    desktop_file: string,
+    scope: string,
+    autostart: string,
+    policy_id: string,
+    note: string,
+}

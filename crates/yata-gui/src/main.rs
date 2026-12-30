@@ -64,6 +64,12 @@ struct State {
     processes: Vec<ProcessItem>,
     startup_items: Vec<StartupItem>,
     startup_entries: Vec<yata_core::startup::StartupEntry>,
+    app_items: Vec<AppItem>,
+    app_query: String,
+    app_total: String,
+    app_policy_count: String,
+    app_no_policy_count: String,
+    app_note: String,
     update_items: Vec<UpdateItem>,
     cve_items: Vec<CveItem>,
     cve_total: String,
@@ -78,6 +84,14 @@ struct State {
     connections: Vec<ConnectionItem>,
     connection_filter: String,
     connection_selected: Option<usize>,
+    activity_items: Vec<ActivityItem>,
+    activity_query: String,
+    activity_kind: String,
+    activity_severity: String,
+    activity_source: String,
+    activity_range: String,
+    activity_total: String,
+    activity_note: String,
     network_ticks: u32,
     live_summary: String,
     system_update_summary: String,
@@ -139,6 +153,12 @@ impl State {
             processes: Vec::new(),
             startup_items: Vec::new(),
             startup_entries: Vec::new(),
+            app_items: Vec::new(),
+            app_query: String::new(),
+            app_total: "0".to_string(),
+            app_policy_count: "0".to_string(),
+            app_no_policy_count: "0".to_string(),
+            app_note: String::new(),
             update_items: Vec::new(),
             cve_items: Vec::new(),
             cve_total: "0".to_string(),
@@ -153,6 +173,14 @@ impl State {
             connections: Vec::new(),
             connection_filter: String::new(),
             connection_selected: None,
+            activity_items: Vec::new(),
+            activity_query: String::new(),
+            activity_kind: "all".to_string(),
+            activity_severity: "all".to_string(),
+            activity_source: "all".to_string(),
+            activity_range: "all".to_string(),
+            activity_total: "0".to_string(),
+            activity_note: String::new(),
             network_ticks: 0,
             live_summary: "Refreshing live resources…".to_string(),
             system_update_summary: "Checking package updates…".to_string(),
@@ -338,6 +366,46 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     } else {
         format!("{count} {many}")
     }
+}
+
+/// True when `value` has the `YYYY-MM-DDTHH:MM:SSZ` shape used by activity
+/// timestamps, so lexicographic range comparisons only see valid instants.
+fn is_iso8601_utc(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 20 {
+        return false;
+    }
+    const DIGITS: [usize; 14] = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18];
+    if !DIGITS.iter().all(|&i| bytes[i].is_ascii_digit()) {
+        return false;
+    }
+    bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b'Z'
+}
+
+/// Truncate an activity detail string to roughly 600 characters.
+fn truncate_activity_detail(text: &str) -> String {
+    const MAX_CHARS: usize = 600;
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let taken: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        taken
+    }
+}
+
+/// Append one event to the local activity log, ignoring failures so logging
+/// never changes the outcome of the action that triggered it.
+fn log_activity(kind: &str, severity: &str, source: &str, summary: &str, detail: &str) {
+    let detail = truncate_activity_detail(detail);
+    let _ = yata_core::activity::ActivityLog::default_log()
+        .record(kind, severity, source, summary, &detail);
 }
 
 // ---------------------------------------------------------------------------
@@ -886,6 +954,81 @@ fn refresh_startup_data(state: &mut State) {
     state.startup_entries = entries;
 }
 
+/// Read the installed application inventory and link each entry to the
+/// existing autostart policy entry, if any. Entries without a policy keep an
+/// empty `policy_id` so the view offers no control for them.
+fn refresh_app_data(state: &mut State) {
+    let entries = yata_core::apps::list_applications();
+    let items: Vec<AppItem> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| AppItem {
+            key: index as i32,
+            name: entry.name.into(),
+            exec: entry.exec.into(),
+            desktop_file: entry.desktop_file.into(),
+            scope: entry.scope.into(),
+            autostart: entry.autostart.into(),
+            policy_id: entry.policy_id.into(),
+            note: entry.note.into(),
+        })
+        .collect();
+    let total = items.len();
+    let policy_count = items
+        .iter()
+        .filter(|item| !item.policy_id.is_empty())
+        .count();
+    let no_policy_count = total.saturating_sub(policy_count);
+    state.app_items = items;
+    state.app_total = total.to_string();
+    state.app_policy_count = policy_count.to_string();
+    state.app_no_policy_count = no_policy_count.to_string();
+    state.app_note = if total == 0 {
+        "No desktop applications found in the standard application directories.".to_string()
+    } else {
+        format!(
+            "{} · {} autostart policy entries · {} without policy control",
+            plural(total, "application", "applications"),
+            policy_count,
+            no_policy_count
+        )
+    };
+}
+
+fn publish_apps(ui: &AppWindow, state: &State) {
+    let query = state.app_query.trim().to_lowercase();
+    let mut filtered: Vec<AppItem> = if query.is_empty() {
+        state.app_items.clone()
+    } else {
+        state
+            .app_items
+            .iter()
+            .filter(|item| {
+                item.name.to_lowercase().contains(&query)
+                    || item.exec.to_lowercase().contains(&query)
+                    || item.desktop_file.to_lowercase().contains(&query)
+                    || item.scope.to_lowercase().contains(&query)
+                    || item.note.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect()
+    };
+    let total = state.app_items.len();
+    let shown = filtered.len();
+    filtered.truncate(250);
+    let app_total = if query.is_empty() || total == 0 {
+        state.app_total.clone()
+    } else {
+        format!("{shown} / {total}")
+    };
+    ui.set_app_items(ModelRc::new(VecModel::from(filtered)));
+    ui.set_app_total(app_total.into());
+    ui.set_app_policy_count(state.app_policy_count.clone().into());
+    ui.set_app_no_policy_count(state.app_no_policy_count.clone().into());
+    ui.set_app_note(state.app_note.clone().into());
+    ui.set_app_query(state.app_query.clone().into());
+}
+
 /// Load the local CVE/advisory dataset and evaluate applicability against
 /// the installed package versions. Never fetches anything at runtime.
 fn refresh_cve_data(state: &mut State) {
@@ -1357,11 +1500,26 @@ fn refresh_page(ui: &AppWindow, state: &State) {
             "quarantine",
             "",
         )
+    } else if state.view == "activity" {
+        (
+            "Activity Logs".to_string(),
+            "Local event history · scans, threats, fixes, updates, quarantine and startup actions"
+                .to_string(),
+            "activity",
+            "",
+        )
     } else if state.view == "startup" {
         (
             "Startup Apps".to_string(),
             "Review apps and services that run during login or boot".to_string(),
             "startup",
+            "",
+        )
+    } else if state.view == "apps" {
+        (
+            "Application Control".to_string(),
+            "Installed applications and existing autostart policy controls".to_string(),
+            "apps",
             "",
         )
     } else if state.view == "updates" {
@@ -2372,7 +2530,92 @@ fn publish_settings(ui: &AppWindow, state: &State) {
     );
 }
 
-fn refresh_all(ui: &AppWindow, state: &State) {
+fn refresh_activity_data(state: &mut State) {
+    let events = yata_core::activity::ActivityLog::default_log().list(2000);
+    let mut filtered = yata_core::activity::filter_events(
+        &events,
+        &state.activity_query,
+        &state.activity_kind,
+        &state.activity_severity,
+        &state.activity_source,
+    );
+    let cutoff_secs = match state.activity_range.as_str() {
+        "24h" => Some(86_400),
+        "7d" => Some(7 * 86_400),
+        "30d" => Some(30 * 86_400),
+        _ => None,
+    };
+    if let Some(secs) = cutoff_secs {
+        let cutoff = yata_core::util::iso8601(yata_core::util::now_epoch() - secs);
+        filtered.retain(|event| {
+            let timestamp = event.timestamp.trim();
+            is_iso8601_utc(timestamp) && timestamp >= cutoff.as_str()
+        });
+    }
+
+    let total = filtered.len();
+    let items: Vec<ActivityItem> = filtered
+        .into_iter()
+        .take(300)
+        .enumerate()
+        .map(|(index, event)| {
+            let link = match event.kind.as_str() {
+                "scan" => "overview",
+                "threat" => "threats",
+                "quarantine" => "quarantine",
+                "startup" => "startup",
+                "update" => "updates",
+                "fix" => "checks",
+                _ => "overview",
+            };
+            ActivityItem {
+                key: index as i32,
+                timestamp: event.timestamp.into(),
+                kind: event.kind.to_ascii_uppercase().into(),
+                severity: event.severity.into(),
+                source: event.source.into(),
+                summary: event.summary.into(),
+                detail: event.detail.into(),
+                link: link.into(),
+            }
+        })
+        .collect();
+
+    let shown = items.len();
+    state.activity_items = items;
+    state.activity_total = shown.to_string();
+    state.activity_note = if total == 0 {
+        "No activity events match these filters".to_string()
+    } else if total > shown {
+        format!("Showing newest {shown} of {total} events")
+    } else {
+        format!("Showing newest {}", plural(shown, "event", "events"))
+    };
+}
+
+fn publish_activity(ui: &AppWindow, state: &State) {
+    ui.set_activity_items(ModelRc::new(VecModel::from(state.activity_items.clone())));
+    ui.set_activity_total(state.activity_total.clone().into());
+    ui.set_activity_note(state.activity_note.clone().into());
+    ui.set_activity_query(state.activity_query.clone().into());
+    ui.set_activity_kind(state.activity_kind.clone().into());
+    ui.set_activity_severity(state.activity_severity.clone().into());
+    ui.set_activity_source(state.activity_source.clone().into());
+    ui.set_activity_range(state.activity_range.clone().into());
+}
+
+fn refresh_activity_if_view(ui: &AppWindow) {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        if state.view != "activity" {
+            return;
+        }
+        refresh_activity_data(&mut state);
+        publish_activity(ui, &state);
+    });
+}
+
+fn refresh_all(ui: &AppWindow, state: &mut State) {
     ui.set_scanning(state.scanning());
     refresh_page(ui, state);
     refresh_summary(ui, state);
@@ -2416,6 +2659,9 @@ fn refresh_all(ui: &AppWindow, state: &State) {
     publish_protections(ui, state);
     publish_connections(ui, state);
     publish_settings(ui, state);
+    refresh_activity_data(state);
+    publish_activity(ui, state);
+    publish_apps(ui, state);
 
     let startup_total = state.startup_items.len();
     let startup_enabled = state
@@ -2599,7 +2845,7 @@ fn refresh_updates_view(ui: &AppWindow) {
         let (items, summary) = scan_updates();
         state.update_items = items;
         state.system_update_summary = summary;
-        refresh_all(ui, &state);
+        refresh_all(ui, &mut state);
     });
 }
 
@@ -2616,6 +2862,18 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
     let cancel = Arc::new(AtomicBool::new(false));
     state.cancel = Some(cancel.clone());
     let total = state.metas.len();
+    let deep_mode = ui.get_deep();
+
+    log_activity(
+        "scan",
+        "info",
+        "Yata Guard",
+        &format!(
+            "Scan started ({} mode)",
+            if deep_mode { "deep" } else { "quick" }
+        ),
+        "",
+    );
 
     ui.set_scanning(true);
     ui.set_scan_progress(format!("Scanning 0 / {total}").into());
@@ -2626,7 +2884,7 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
         Duration::from_secs(OVERALL_TIMEOUT_SECS),
     );
     ctx.cancel = cancel;
-    ctx.set_deep(ui.get_deep());
+    ctx.set_deep(deep_mode);
 
     // Shared counter for completed checks; the activity callback reads it so
     // the live label can show "Scanning n / total · ..." while a long check
@@ -2697,9 +2955,37 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
                     if cancelled {
                         st.threat_prompt = false;
                         st.threat_queue.clear();
+                        log_activity(
+                            "scan",
+                            "warning",
+                            "Yata Guard",
+                            "Scan stopped by user",
+                            "Previous report kept",
+                        );
                         return Some((false, None));
                     }
                     st.report = Some(report);
+                    if let Some(report) = st.report.as_ref() {
+                        let summary = &report.summary;
+                        log_activity(
+                            "scan",
+                            "success",
+                            "Yata Guard",
+                            &format!(
+                                "Scan complete in {} · score {} (grade {})",
+                                format_duration(summary.duration_ms),
+                                summary.score,
+                                summary.grade.label()
+                            ),
+                            &format!(
+                                "{} mode · {} checks · {} failed · {} warning",
+                                if deep_mode { "deep" } else { "quick" },
+                                report.checks.len(),
+                                summary.counts.fail,
+                                summary.counts.warning
+                            ),
+                        );
+                    }
                     if st.selected.is_some_and(|sel| sel >= st.metas.len()) {
                         st.selected = None;
                     }
@@ -2748,7 +3034,10 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
                 match outcome {
                     Some((true, duration)) => {
                         app.set_close_confirm(false);
-                        STATE.with(|s| refresh_all(&app, &s.borrow()));
+                        STATE.with(|s| {
+                            let mut state = s.borrow_mut();
+                            refresh_all(&app, &mut state);
+                        });
                         show_notice(
                             &app,
                             format!(
@@ -2759,7 +3048,10 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
                     }
                     Some((false, _)) => {
                         app.set_close_confirm(false);
-                        STATE.with(|s| refresh_all(&app, &s.borrow()));
+                        STATE.with(|s| {
+                            let mut state = s.borrow_mut();
+                            refresh_all(&app, &mut state);
+                        });
                         show_notice(&app, "Scan stopped. The previous report was kept.".into());
                     }
                     None => {}
@@ -3014,9 +3306,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
 
     STATE.with(|s| {
-        let state = s.borrow();
+        let mut state = s.borrow_mut();
         set_host(&ui, &state);
-        refresh_all(&ui, &state);
+        refresh_all(&ui, &mut state);
     });
 
     {
@@ -3070,6 +3362,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.category = None;
                         refresh_startup_data(&mut state);
                     }
+                    "apps" => {
+                        state.overview = false;
+                        state.view = "apps".to_string();
+                        state.category = None;
+                        refresh_app_data(&mut state);
+                    }
                     "protections" => {
                         state.overview = false;
                         state.view = "protections".to_string();
@@ -3111,6 +3409,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.view = "quarantine".to_string();
                         state.category = None;
                     }
+                    "activity" => {
+                        state.overview = false;
+                        state.view = "activity".to_string();
+                        state.category = None;
+                        refresh_activity_data(&mut state);
+                    }
                     other => {
                         state.overview = false;
                         state.view = "checks".to_string();
@@ -3128,7 +3432,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if state.view == "tasks" {
                         refresh_live(&app, &mut state);
                     }
-                    refresh_all(&app, &state);
+                    refresh_all(&app, &mut state);
                 });
             }
         });
@@ -3174,7 +3478,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             });
             if let Some(app) = weak.upgrade() {
-                STATE.with(|s| refresh_all(&app, &s.borrow()));
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_all(&app, &mut state);
+                });
             }
         });
     }
@@ -3185,7 +3492,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 STATE.with(|s| {
                     let mut state = s.borrow_mut();
                     refresh_live(&app, &mut state);
-                    refresh_all(&app, &state);
+                    refresh_all(&app, &mut state);
                 });
             }
         });
@@ -3247,6 +3554,92 @@ fn main() -> Result<(), slint::PlatformError> {
             STATE.with(|s| s.borrow_mut().connection_filter = query.to_string());
             if let Some(app) = weak.upgrade() {
                 STATE.with(|s| publish_connections(&app, &s.borrow()));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_filter_apps(move |query: SharedString| {
+            STATE.with(|s| s.borrow_mut().app_query = query.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| publish_apps(&app, &s.borrow()));
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_filter_activity(move |query: SharedString| {
+            STATE.with(|s| s.borrow_mut().activity_query = query.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_activity_data(&mut state);
+                    publish_activity(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_activity_kind(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().activity_kind = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_activity_data(&mut state);
+                    publish_activity(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_activity_severity(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().activity_severity = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_activity_data(&mut state);
+                    publish_activity(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_activity_source(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().activity_source = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_activity_data(&mut state);
+                    publish_activity(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_activity_range(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().activity_range = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_activity_data(&mut state);
+                    publish_activity(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_request_activity_refresh(move || {
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    refresh_activity_data(&mut state);
+                    publish_activity(&app, &state);
+                });
             }
         });
     }
@@ -3384,6 +3777,13 @@ fn main() -> Result<(), slint::PlatformError> {
                         match result {
                             Some((code, text)) => {
                                 if code == Some(0) || code == Some(1) {
+                                    log_activity(
+                                        "fix",
+                                        "success",
+                                        "Remediation",
+                                        &format!("Applied fix for {id}"),
+                                        &text,
+                                    );
                                     let notice = if text.trim().is_empty() {
                                         format!("Fix applied for {id}.")
                                     } else {
@@ -3395,6 +3795,13 @@ fn main() -> Result<(), slint::PlatformError> {
                                         start_scan(&app, &mut state);
                                     });
                                 } else {
+                                    log_activity(
+                                        "fix",
+                                        "critical",
+                                        "Remediation",
+                                        &format!("Fix failed for {id}"),
+                                        &text,
+                                    );
                                     let notice = if text.trim().is_empty() {
                                         format!("Fix failed for {id}.")
                                     } else {
@@ -3404,11 +3811,19 @@ fn main() -> Result<(), slint::PlatformError> {
                                 }
                             }
                             None => {
+                                log_activity(
+                                    "fix",
+                                    "critical",
+                                    "Remediation",
+                                    &format!("Fix failed for {id}"),
+                                    "Could not start yata-cli (pkexec/sudo missing?).",
+                                );
                                 app.set_notice(
                                     "Could not start yata-cli (pkexec/sudo missing?).".into(),
                                 );
                             }
                         }
+                        refresh_activity_if_view(&app);
                     }
                 });
             });
@@ -3444,6 +3859,13 @@ fn main() -> Result<(), slint::PlatformError> {
                         match result {
                             Some((code, text)) => {
                                 if code == Some(0) || code == Some(1) {
+                                    log_activity(
+                                        "update",
+                                        "success",
+                                        "Updates",
+                                        "Installed pending system updates",
+                                        &text,
+                                    );
                                     let notice = if text.trim().is_empty() {
                                         "System updates installed.".to_string()
                                     } else {
@@ -3452,6 +3874,13 @@ fn main() -> Result<(), slint::PlatformError> {
                                     app.set_notice(notice.into());
                                     refresh_updates_view(&app);
                                 } else {
+                                    log_activity(
+                                        "update",
+                                        "critical",
+                                        "Updates",
+                                        "System update install failed",
+                                        &text,
+                                    );
                                     let notice = if text.trim().is_empty() {
                                         "System update failed.".to_string()
                                     } else {
@@ -3461,11 +3890,19 @@ fn main() -> Result<(), slint::PlatformError> {
                                 }
                             }
                             None => {
+                                log_activity(
+                                    "update",
+                                    "critical",
+                                    "Updates",
+                                    "System update install failed",
+                                    "Could not start yata-cli (pkexec/sudo missing?).",
+                                );
                                 app.set_notice(
                                     "Could not start yata-cli (pkexec/sudo missing?).".into(),
                                 );
                             }
                         }
+                        refresh_activity_if_view(&app);
                     }
                 });
             });
@@ -3509,7 +3946,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         STATE.with(|s| {
                             let mut state = s.borrow_mut();
                             refresh_startup_data(&mut state);
-                            refresh_all(&app, &state);
+                            refresh_app_data(&mut state);
+                            refresh_all(&app, &mut state);
                         });
                     }
                 }
@@ -3574,8 +4012,8 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_request_quarantine_refresh(move || {
             if let Some(app) = weak.upgrade() {
                 STATE.with(|s| {
-                    let state = s.borrow();
-                    refresh_all(&app, &state);
+                    let mut state = s.borrow_mut();
+                    refresh_all(&app, &mut state);
                 });
             }
         });
@@ -3613,8 +4051,8 @@ fn main() -> Result<(), slint::PlatformError> {
                                             .into(),
                                     );
                                     STATE.with(|s| {
-                                        let state = s.borrow();
-                                        refresh_all(&app, &state);
+                                        let mut state = s.borrow_mut();
+                                        refresh_all(&app, &mut state);
                                     });
                                 }
                                 Ok(false) => {
@@ -3665,7 +4103,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     .threat_queue
                                     .retain(|queued| queued.path != quarantined);
                                 state.threat_prompt = !state.threat_queue.is_empty();
-                                refresh_all(&app, &state);
+                                refresh_all(&app, &mut state);
                             });
                             show_notice(
                                 &app,
@@ -3700,14 +4138,21 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let allowed = STATE.with(|s| {
                 let mut state = s.borrow_mut();
-                let path = state.threat_queue.first().map(|c| c.path.clone());
-                if let Some(path) = &path {
-                    state.allowed_threat_paths.insert(path.clone());
+                let candidate = state.threat_queue.first().cloned();
+                if let Some(candidate) = &candidate {
+                    state.allowed_threat_paths.insert(candidate.path.clone());
                     state.threat_queue.remove(0);
+                    log_activity(
+                        "threat",
+                        "warning",
+                        "Threat Investigation",
+                        &format!("Allowed {} to run after detection review", candidate.path),
+                        &candidate.reason,
+                    );
                 }
                 state.threat_prompt = !state.threat_queue.is_empty();
-                refresh_all(&app, &state);
-                path
+                refresh_all(&app, &mut state);
+                candidate.map(|c| c.path)
             });
             if let Some(path) = allowed {
                 show_notice(
@@ -3730,11 +4175,19 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let had_candidates = STATE.with(|s| {
                 let mut state = s.borrow_mut();
-                let had = !state.threat_queue.is_empty();
-                state.threat_queue.clear();
+                let deferred = std::mem::take(&mut state.threat_queue);
                 state.threat_prompt = false;
-                refresh_all(&app, &state);
-                had
+                for candidate in &deferred {
+                    log_activity(
+                        "threat",
+                        "warning",
+                        "Threat Investigation",
+                        &format!("Deferred detection decision for {}", candidate.path),
+                        &candidate.reason,
+                    );
+                }
+                refresh_all(&app, &mut state);
+                !deferred.is_empty()
             });
             if had_candidates {
                 show_notice(
@@ -3754,7 +4207,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 STATE.with(|s| {
                     let mut state = s.borrow_mut();
                     refresh_startup_data(&mut state);
-                    refresh_all(&app, &state);
+                    refresh_all(&app, &mut state);
                 });
             }
         });
@@ -3773,6 +4226,14 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let id = app.get_pending_startup_id().to_string();
             let enable = app.get_pending_startup_enable();
+            let entry_name = STATE.with(|s| {
+                s.borrow()
+                    .startup_entries
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.name.clone())
+                    .unwrap_or_else(|| id.clone())
+            });
             app.set_action_busy(true);
             let weak2 = weak.clone();
             std::thread::spawn(move || {
@@ -3782,16 +4243,41 @@ fn main() -> Result<(), slint::PlatformError> {
                         app.set_action_busy(false);
                         match result {
                             Ok(message) => {
+                                let action = if enable { "Enabled" } else { "Disabled" };
+                                log_activity(
+                                    "startup",
+                                    "success",
+                                    "Startup Apps",
+                                    &format!("{action} {entry_name} at startup"),
+                                    &message,
+                                );
                                 let prefix = if enable { "Enabled:" } else { "Disabled:" };
                                 app.set_notice(format!("{prefix} {message}").into());
                                 STATE.with(|s| {
                                     let mut state = s.borrow_mut();
                                     refresh_startup_data(&mut state);
-                                    refresh_all(&app, &state);
+                                    refresh_app_data(&mut state);
+                                    refresh_all(&app, &mut state);
                                 });
                             }
                             Err(message) => {
+                                let action = if enable { "enable" } else { "disable" };
+                                log_activity(
+                                    "startup",
+                                    "critical",
+                                    "Startup Apps",
+                                    &format!("Failed to {action} {entry_name} at startup"),
+                                    &message,
+                                );
                                 app.set_notice(format!("Startup change failed. {message}").into());
+                                refresh_activity_if_view(&app);
+                                STATE.with(|s| {
+                                    let mut state = s.borrow_mut();
+                                    refresh_app_data(&mut state);
+                                    if state.view == "apps" {
+                                        publish_apps(&app, &state);
+                                    }
+                                });
                             }
                         }
                     }
@@ -3857,6 +4343,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.category = None;
                     refresh_startup_data(&mut state);
                 }
+                "apps" => {
+                    state.overview = false;
+                    state.view = "apps".to_string();
+                    state.category = None;
+                    refresh_app_data(&mut state);
+                }
                 "updates" => {
                     state.overview = false;
                     state.view = "updates".to_string();
@@ -3898,6 +4390,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.view = "quarantine".to_string();
                     state.category = None;
                 }
+                "activity" => {
+                    state.overview = false;
+                    state.view = "activity".to_string();
+                    state.category = None;
+                    refresh_activity_data(&mut state);
+                }
                 other => {
                     if let Some(category) = parse_category_key(other) {
                         state.overview = false;
@@ -3914,7 +4412,7 @@ fn main() -> Result<(), slint::PlatformError> {
     STATE.with(|s| {
         let mut state = s.borrow_mut();
         refresh_live(&ui, &mut state);
-        refresh_all(&ui, &state);
+        refresh_all(&ui, &mut state);
     });
     ui.set_window_maximized(ui.window().is_maximized());
 
