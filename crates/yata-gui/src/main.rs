@@ -78,6 +78,13 @@ struct State {
     cve_source: String,
     cve_note: String,
     cve_has_data: bool,
+    cve_findings: Vec<yata_core::cve::CveFinding>,
+    cve_query: String,
+    cve_severity: String,
+    cve_fix: String,
+    cve_age: String,
+    cve_group: String,
+    cve_group_summary: String,
     resource_items: Vec<ResourceItem>,
     settings_items: Vec<ResourceItem>,
     protection_filter: String,
@@ -167,6 +174,13 @@ impl State {
             cve_source: "No local CVE database loaded".to_string(),
             cve_note: String::new(),
             cve_has_data: false,
+            cve_findings: Vec::new(),
+            cve_query: String::new(),
+            cve_severity: "all".to_string(),
+            cve_fix: "all".to_string(),
+            cve_age: "all".to_string(),
+            cve_group: "severity".to_string(),
+            cve_group_summary: String::new(),
             resource_items: Vec::new(),
             settings_items: Vec::new(),
             protection_filter: String::new(),
@@ -1046,34 +1060,7 @@ fn refresh_cve_data(state: &mut State) {
             let total = findings.len();
             let fixed = findings.iter().filter(|f| f.has_fixed_version()).count();
             let triage = total.saturating_sub(fixed);
-            const MAX_ROWS: usize = 60;
-            let shown = total.min(MAX_ROWS);
-            state.cve_items = findings
-                .into_iter()
-                .take(MAX_ROWS)
-                .map(|f| {
-                    let has_fix = f.has_fixed_version();
-                    CveItem {
-                        id: f.id.into(),
-                        severity: f.severity.into(),
-                        package: f.package.into(),
-                        installed: f.installed_version.into(),
-                        fixed: f.fixed_version.into(),
-                        status_label: if has_fix {
-                            "UPDATE AVAILABLE".into()
-                        } else {
-                            "NO FIX YET".into()
-                        },
-                        status_key: if has_fix {
-                            "fixed".into()
-                        } else {
-                            "triage".into()
-                        },
-                        date: f.public_date.get(..10).unwrap_or("").to_string().into(),
-                        description: f.description.into(),
-                    }
-                })
-                .collect();
+            state.cve_findings = findings;
             state.cve_total = total.to_string();
             state.cve_fixed = fixed.to_string();
             state.cve_triage = triage.to_string();
@@ -1081,19 +1068,12 @@ fn refresh_cve_data(state: &mut State) {
                 "Local dataset: {} · {} · dataset generated {} · OVAL {}",
                 db.source, db.release, db.generated_at, db.oval_timestamp
             );
-            state.cve_note = if total > shown {
-                format!(
-                    "Showing the top {shown} of {total} applicable advisories, highest severity first"
-                )
-            } else if total > 0 {
-                format!("{total} applicable advisories, highest severity first")
-            } else {
-                String::new()
-            };
             state.cve_has_data = true;
+            apply_cve_filters(state);
         }
         Err(message) => {
             state.cve_items.clear();
+            state.cve_findings.clear();
             state.cve_total = "0".to_string();
             state.cve_fixed = "0".to_string();
             state.cve_triage = "0".to_string();
@@ -1102,6 +1082,243 @@ fn refresh_cve_data(state: &mut State) {
             state.cve_has_data = false;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// CVE view filtering, grouping and mapping
+// ---------------------------------------------------------------------------
+
+/// Display cap for the CVE table rows (filters and grouping never raise it).
+const CVE_MAX_ROWS: usize = 80;
+
+/// Date-only cutoff (`YYYY-MM-DD`) for age filters.
+fn cve_cutoff_date(days: i64) -> String {
+    yata_core::util::iso8601(yata_core::util::now_epoch() - days * 86400)
+        .chars()
+        .take(10)
+        .collect()
+}
+
+fn cve_date_part(f: &yata_core::cve::CveFinding) -> &str {
+    f.public_date.get(..10).unwrap_or("")
+}
+
+fn cve_matches_query(f: &yata_core::cve::CveFinding, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    f.id.to_lowercase().contains(&q)
+        || f.package.to_lowercase().contains(&q)
+        || f.description.to_lowercase().contains(&q)
+}
+
+fn cve_matches_severity(f: &yata_core::cve::CveFinding, severity: &str) -> bool {
+    let s = severity.trim();
+    s.is_empty() || s.eq_ignore_ascii_case("all") || f.severity.eq_ignore_ascii_case(s)
+}
+
+fn cve_matches_fix(f: &yata_core::cve::CveFinding, fix: &str) -> bool {
+    match fix.trim() {
+        "all" | "" => true,
+        "fixed" => f.has_fixed_version(),
+        _ => !f.has_fixed_version(),
+    }
+}
+
+fn cve_matches_age(f: &yata_core::cve::CveFinding, age: &str) -> bool {
+    match age.trim() {
+        "all" | "" => true,
+        "30d" | "90d" | "1y" => {
+            let days: i64 = match age.trim() {
+                "30d" => 30,
+                "90d" => 90,
+                _ => 365,
+            };
+            let cutoff = cve_cutoff_date(days);
+            !cve_date_part(f).is_empty() && cve_date_part(f) >= cutoff.as_str()
+        }
+        _ => false,
+    }
+}
+
+fn filter_cve_findings(
+    findings: Vec<yata_core::cve::CveFinding>,
+    query: &str,
+    severity: &str,
+    fix: &str,
+    age: &str,
+) -> Vec<yata_core::cve::CveFinding> {
+    findings
+        .into_iter()
+        .filter(|f| {
+            cve_matches_query(f, query)
+                && cve_matches_severity(f, severity)
+                && cve_matches_fix(f, fix)
+                && cve_matches_age(f, age)
+        })
+        .collect()
+}
+
+fn sort_cve_findings(findings: &mut Vec<yata_core::cve::CveFinding>, group: &str) {
+    match group.trim() {
+        "package" => findings.sort_by(|a, b| {
+            a.package
+                .cmp(&b.package)
+                .then_with(|| a.severity_rank().cmp(&b.severity_rank()))
+                .then_with(|| a.id.cmp(&b.id))
+        }),
+        "age" => findings.sort_by(|a, b| {
+            let da = cve_date_part(a);
+            let db = cve_date_part(b);
+            db.cmp(da)
+                .then_with(|| a.severity_rank().cmp(&b.severity_rank()))
+                .then_with(|| a.id.cmp(&b.id))
+        }),
+        _ => findings.sort_by(|a, b| {
+            a.severity_rank()
+                .cmp(&b.severity_rank())
+                .then_with(|| b.has_fixed_version().cmp(&a.has_fixed_version()))
+                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| a.package.cmp(&b.package))
+        }),
+    }
+}
+
+fn cve_group_summary(findings: &[yata_core::cve::CveFinding], group: &str) -> String {
+    match group.trim() {
+        "package" => {
+            let mut counts: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            for f in findings {
+                *counts.entry(f.package.clone()).or_insert(0) += 1;
+            }
+            if counts.is_empty() {
+                return "Grouped by package — no matching advisories".to_string();
+            }
+            let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+            list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let top: Vec<String> = list
+                .iter()
+                .take(6)
+                .map(|(p, n)| format!("{p} ({n})"))
+                .collect();
+            format!("Grouped by package — {}", top.join(" · "))
+        }
+        "age" => {
+            let cutoff30 = cve_cutoff_date(30);
+            let cutoff90 = cve_cutoff_date(90);
+            let cutoff365 = cve_cutoff_date(365);
+            let mut counts = vec![0usize, 0, 0, 0, 0];
+            for f in findings {
+                let d = cve_date_part(f);
+                if d.is_empty() {
+                    counts[4] += 1;
+                } else if d >= cutoff30.as_str() {
+                    counts[0] += 1;
+                } else if d >= cutoff90.as_str() {
+                    counts[1] += 1;
+                } else if d >= cutoff365.as_str() {
+                    counts[2] += 1;
+                } else {
+                    counts[3] += 1;
+                }
+            }
+            if findings.is_empty() {
+                return "Grouped by age — no matching advisories".to_string();
+            }
+            format!(
+                "Grouped by age — {} · {} · {} · {} · {}",
+                counts[0], counts[1], counts[2], counts[3], counts[4]
+            )
+        }
+        _ => {
+            let order = [
+                "Critical",
+                "High",
+                "Medium",
+                "Low",
+                "Negligible",
+                "Untriaged",
+            ];
+            let mut counts = vec![0usize; order.len()];
+            for f in findings {
+                if let Some(i) = order
+                    .iter()
+                    .position(|s| s.eq_ignore_ascii_case(&f.severity))
+                {
+                    counts[i] += 1;
+                }
+            }
+            if counts.iter().all(|c| *c == 0) {
+                return "Grouped by severity — no matching advisories".to_string();
+            }
+            let parts: Vec<String> = order
+                .iter()
+                .zip(counts.iter())
+                .map(|(s, c)| format!("{s}: {c}"))
+                .filter(|p| !p.ends_with(": 0"))
+                .collect();
+            format!("Grouped by severity — {}", parts.join(" · "))
+        }
+    }
+}
+
+fn cve_finding_to_item(f: &yata_core::cve::CveFinding) -> CveItem {
+    let has_fix = f.has_fixed_version();
+    CveItem {
+        id: f.id.clone().into(),
+        severity: f.severity.clone().into(),
+        package: f.package.clone().into(),
+        installed: f.installed_version.clone().into(),
+        fixed: f.fixed_version.clone().into(),
+        status_label: if has_fix {
+            "UPDATE AVAILABLE".into()
+        } else {
+            "NO FIX YET".into()
+        },
+        status_key: if has_fix {
+            "fixed".into()
+        } else {
+            "triage".into()
+        },
+        date: cve_date_part(f).to_string().into(),
+        description: f.description.clone().into(),
+    }
+}
+
+/// Re-derive the displayed CVE rows from the stored findings and the
+/// current filter/group state.
+fn apply_cve_filters(state: &mut State) {
+    let findings = filter_cve_findings(
+        state.cve_findings.clone(),
+        &state.cve_query,
+        &state.cve_severity,
+        &state.cve_fix,
+        &state.cve_age,
+    );
+    let mut rows = findings;
+    sort_cve_findings(&mut rows, &state.cve_group);
+    state.cve_items = rows
+        .iter()
+        .take(CVE_MAX_ROWS)
+        .map(cve_finding_to_item)
+        .collect();
+    state.cve_group_summary = cve_group_summary(&rows, &state.cve_group);
+    let matched = rows.len();
+    state.cve_note = if state.cve_findings.is_empty() {
+        if state.cve_has_data {
+            "No advisories apply to the installed packages".to_string()
+        } else {
+            String::new()
+        }
+    } else if matched == 0 {
+        "No advisories match the current filters".to_string()
+    } else if matched > CVE_MAX_ROWS {
+        format!("Showing top {CVE_MAX_ROWS} of {matched} matching advisories")
+    } else {
+        format!("{matched} matching advisories")
+    };
 }
 
 fn installed_package_versions() -> std::collections::HashMap<String, String> {
@@ -1703,11 +1920,85 @@ fn refresh_summary(ui: &AppWindow, state: &State) {
     ui.set_hero_meta(format!("took {}", format_duration(summary.duration_ms)).into());
 }
 
+fn timeline_items_for_check(
+    check_id: &str,
+    report_generated_at: &str,
+    check: &CheckReport,
+    activity_events: &[yata_core::activity::ActivityEvent],
+) -> Vec<TimelineItem> {
+    let mut items = Vec::new();
+    let time = if report_generated_at.is_empty() {
+        "Recent".to_string()
+    } else {
+        report_generated_at.to_string()
+    };
+    let scan_detail = if check.outcome.summary.trim().is_empty() {
+        "Finding observed in the latest scan".to_string()
+    } else {
+        check.outcome.summary.clone()
+    };
+    items.push(TimelineItem {
+        time: time.clone().into(),
+        title: format!("Scan observed {check_id}").into(),
+        detail: scan_detail.into(),
+    });
+
+    for d in check.outcome.details.iter().take(8) {
+        if let Some(path) = &d.path {
+            items.push(TimelineItem {
+                time: time.clone().into(),
+                title: "File finding observed".into(),
+                detail: format!("{}: {} ({path})", d.label, d.value).into(),
+            });
+        }
+    }
+
+    let mut matched_events = 0;
+    for ev in activity_events {
+        if matched_events >= 5 {
+            break;
+        }
+        let match_summary = ev.summary.to_lowercase();
+        let match_detail = ev.detail.to_lowercase();
+        let id_lower = check_id.to_lowercase();
+        let mut hit = match_summary.contains(&id_lower) || match_detail.contains(&id_lower);
+        if !hit {
+            for d in &check.outcome.details {
+                if let Some(path) = &d.path {
+                    let p_low = path.to_lowercase();
+                    if !p_low.is_empty()
+                        && (match_summary.contains(&p_low) || match_detail.contains(&p_low))
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if hit {
+            matched_events += 1;
+            items.push(TimelineItem {
+                time: ev.timestamp.clone().into(),
+                title: format!("Activity · {}", ev.kind).into(),
+                detail: if ev.summary.trim().is_empty() {
+                    ev.detail.clone()
+                } else {
+                    ev.summary.clone()
+                }
+                .into(),
+            });
+        }
+    }
+    items
+}
+
 fn clear_selection(ui: &AppWindow) {
     ui.set_sel_id("".into());
     ui.set_sel_details(ModelRc::new(VecModel::from(Vec::<DetailItem>::new())));
     ui.set_sel_refs(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
     ui.set_sel_tags("".into());
+    ui.set_sel_timeline(ModelRc::new(VecModel::from(Vec::<TimelineItem>::new())));
+    ui.set_sel_timeline_note("No timeline or related events recorded for this finding yet.".into());
 }
 
 fn refresh_selection(ui: &AppWindow, state: &State) {
@@ -1805,6 +2096,22 @@ fn refresh_selection(ui: &AppWindow, state: &State) {
     let references: Vec<SharedString> = meta.references.iter().map(|r| (*r).into()).collect();
     ui.set_sel_refs(ModelRc::new(VecModel::from(references)));
     ui.set_sel_tags(meta.tags.join(" · ").into());
+
+    let timeline = timeline_items_for_check(
+        meta.id,
+        &report.generated_at,
+        check,
+        &yata_core::activity::ActivityLog::default_log().list(200),
+    );
+    ui.set_sel_timeline(ModelRc::new(VecModel::from(timeline.clone())));
+    ui.set_sel_timeline_note(
+        if timeline.is_empty() {
+            "No timeline or related events recorded for this finding yet.".to_string()
+        } else {
+            String::new()
+        }
+        .into(),
+    );
 }
 
 fn publish_live(ui: &AppWindow, state: &State) {
@@ -1835,6 +2142,31 @@ fn publish_live(ui: &AppWindow, state: &State) {
     ui.set_disk_total(state.disk_total_text.clone().into());
     ui.set_disk_free(state.disk_free_text.clone().into());
     ui.set_swap_text(state.swap_text.clone().into());
+
+    let self_rss_kib = fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| {
+            s.split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+        .saturating_mul(4);
+    let self_mem = if self_rss_kib >= 1024 * 1024 {
+        format!("{:.1} GiB", self_rss_kib as f64 / 1024.0 / 1024.0)
+    } else if self_rss_kib >= 1024 {
+        format!("{} MiB", self_rss_kib / 1024)
+    } else {
+        format!("{self_rss_kib} KiB")
+    };
+    ui.set_self_process_info(
+        format!(
+            "PID {} · RSS {} · Active GUI process",
+            std::process::id(),
+            self_mem
+        )
+        .into(),
+    );
 
     let net_in: Vec<f64> = state.network_in_history.iter().map(|v| *v as f64).collect();
     let net_out: Vec<f64> = state
@@ -2615,6 +2947,18 @@ fn refresh_activity_if_view(ui: &AppWindow) {
     });
 }
 
+/// Publish the CVE view: items plus the current filter/group summary.
+fn publish_cve(ui: &AppWindow, state: &State) {
+    ui.set_cve_items(ModelRc::new(VecModel::from(state.cve_items.clone())));
+    ui.set_cve_total(state.cve_total.clone().into());
+    ui.set_cve_fixed(state.cve_fixed.clone().into());
+    ui.set_cve_triage(state.cve_triage.clone().into());
+    ui.set_cve_source(state.cve_source.clone().into());
+    ui.set_cve_note(state.cve_note.clone().into());
+    ui.set_cve_has_data(state.cve_has_data);
+    ui.set_cve_group_summary(state.cve_group_summary.clone().into());
+}
+
 fn refresh_all(ui: &AppWindow, state: &mut State) {
     ui.set_scanning(state.scanning());
     refresh_page(ui, state);
@@ -2641,13 +2985,7 @@ fn refresh_all(ui: &AppWindow, state: &mut State) {
             .into(),
     );
     ui.set_update_items(ModelRc::new(VecModel::from(state.update_items.clone())));
-    ui.set_cve_items(ModelRc::new(VecModel::from(state.cve_items.clone())));
-    ui.set_cve_total(state.cve_total.clone().into());
-    ui.set_cve_fixed(state.cve_fixed.clone().into());
-    ui.set_cve_triage(state.cve_triage.clone().into());
-    ui.set_cve_source(state.cve_source.clone().into());
-    ui.set_cve_note(state.cve_note.clone().into());
-    ui.set_cve_has_data(state.cve_has_data);
+    publish_cve(ui, state);
     ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
     ui.set_live_summary(state.live_summary.clone().into());
     ui.set_system_update_summary(state.system_update_summary.clone().into());
@@ -3633,6 +3971,71 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
+        ui.on_filter_cve(move |query: SharedString| {
+            STATE.with(|s| s.borrow_mut().cve_query = query.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    apply_cve_filters(&mut state);
+                    publish_cve(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_cve_severity(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().cve_severity = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    apply_cve_filters(&mut state);
+                    publish_cve(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_cve_fix(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().cve_fix = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    apply_cve_filters(&mut state);
+                    publish_cve(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_cve_age(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().cve_age = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    apply_cve_filters(&mut state);
+                    publish_cve(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_set_cve_group(move |value: SharedString| {
+            STATE.with(|s| s.borrow_mut().cve_group = value.to_string());
+            if let Some(app) = weak.upgrade() {
+                STATE.with(|s| {
+                    let mut state = s.borrow_mut();
+                    apply_cve_filters(&mut state);
+                    publish_cve(&app, &state);
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
         ui.on_request_activity_refresh(move || {
             if let Some(app) = weak.upgrade() {
                 STATE.with(|s| {
@@ -3747,6 +4150,75 @@ fn main() -> Result<(), slint::PlatformError> {
                             "No supported package manager found (apt-get, dnf or pacman).".into(),
                         );
                     }
+                }
+            }
+        });
+    }
+
+    // CVE remediation preview: show the package-manager plan for a fixed
+    // advisory before the normal update flow is confirmed.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_cve_preview(move |id: SharedString, package: SharedString, installed: SharedString, fixed: SharedString| {
+            let id = id.to_string();
+            let package = package.to_string();
+            let installed = installed.to_string();
+            let fixed = fixed.to_string();
+            if let Some(app) = weak.upgrade() {
+                let mut lines: Vec<String> = vec![
+                    format!("Advisory: {id}"),
+                    format!("Package: {package}"),
+                    format!("Installed → fixed: {installed} → {fixed}"),
+                ];
+                if let Some(preview) = yata_core::remediate::system_update_preview() {
+                    lines.push(format!("Package manager: {}", preview.manager));
+                    for command in &preview.commands {
+                        lines.push(format!("Command: {command}"));
+                    }
+                    lines.push(format!("Planned: {}", preview.note));
+                } else {
+                    lines.push(
+                        "No supported package manager found (apt-get, dnf or pacman).".to_string(),
+                    );
+                }
+                lines.push(
+                    "This shows the trusted package manager plan for pending system updates. The existing update flow installs all pending package updates, not only this package. No changes have been made yet."
+                        .to_string(),
+                );
+                let body = lines.join("\n");
+                app.set_cve_preview(true);
+                app.set_cve_preview_title(format!("Remediation preview — {package}").into());
+                app.set_cve_preview_body(body.into());
+            }
+        });
+    }
+
+    // Closing the CVE remediation preview.
+    {
+        let weak = ui.as_weak();
+        ui.on_close_cve_preview(move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_cve_preview(false);
+                app.set_cve_preview_body(String::new().into());
+            }
+        });
+    }
+
+    // Confirm the system update flow after closing the CVE preview.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_cve_preview_install(move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_cve_preview(false);
+                app.set_cve_preview_body(String::new().into());
+                if let Some(preview) = yata_core::remediate::system_update_preview() {
+                    app.set_update_confirm(true);
+                    app.set_update_confirm_title("Install pending system updates?".into());
+                    app.set_update_confirm_body(preview.body().into());
+                } else {
+                    app.set_notice(
+                        "No supported package manager found (apt-get, dnf or pacman).".into(),
+                    );
                 }
             }
         });
@@ -4640,5 +5112,134 @@ mod tests {
         assert!(candidates[0].reason.contains("high-confidence"));
         assert_eq!(candidates[1].path, "/home/user/.payload");
         assert_eq!(candidates[1].reason, "hidden executable");
+    }
+
+    fn cve_test_date(days_ago: i64) -> String {
+        yata_core::util::iso8601(yata_core::util::now_epoch() - days_ago * 86400)
+    }
+
+    fn cve_test_finding(
+        id: &str,
+        severity: &str,
+        date: &str,
+        package: &str,
+        fixed_version: &str,
+    ) -> yata_core::cve::CveFinding {
+        yata_core::cve::CveFinding {
+            id: id.to_string(),
+            severity: severity.to_string(),
+            public_date: date.to_string(),
+            description: format!("Advisory {id} affecting {package}"),
+            url: String::new(),
+            usns: Vec::new(),
+            package: package.to_string(),
+            installed_version: "1.0".to_string(),
+            fixed_version: fixed_version.to_string(),
+            status: if fixed_version.is_empty() {
+                "needs_fix"
+            } else {
+                "fixed"
+            }
+            .to_string(),
+        }
+    }
+
+    #[test]
+    fn cve_filter_findings_applies_query_severity_fix_and_age() {
+        let findings = vec![
+            cve_test_finding("CVE-1", "Critical", &cve_test_date(5), "zlib", "1.2"),
+            cve_test_finding("CVE-2", "High", &cve_test_date(100), "openssl", ""),
+            cve_test_finding("CVE-3", "Medium", &cve_test_date(400), "zlib", "3.0"),
+        ];
+
+        // The query matches the package name.
+        let filtered = filter_cve_findings(findings.clone(), "zlib", "all", "all", "all");
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered.iter().all(|f| f.package == "zlib"));
+
+        // The severity filter selects Critical only.
+        let filtered = filter_cve_findings(findings.clone(), "", "Critical", "all", "all");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "CVE-1");
+
+        // The fix filter "fixed" keeps the findings with a fixed version.
+        let filtered = filter_cve_findings(findings.clone(), "", "all", "fixed", "all");
+        assert_eq!(filtered.len(), 2);
+        // The fix filter "triage" keeps only CVE-2.
+        let filtered = filter_cve_findings(findings.clone(), "", "all", "triage", "all");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "CVE-2");
+
+        // The age filter "30d" keeps only the 5-day-old finding.
+        let filtered = filter_cve_findings(findings.clone(), "", "all", "all", "30d");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "CVE-1");
+        // The age filter "1y" keeps the 5-day and 100-day findings.
+        let filtered = filter_cve_findings(findings.clone(), "", "all", "all", "1y");
+        assert_eq!(filtered.len(), 2);
+    }
+
+    #[test]
+    fn cve_sort_findings_orders_by_group() {
+        let mut by_severity = vec![
+            cve_test_finding("CVE-3", "Low", &cve_test_date(400), "zlib", ""),
+            cve_test_finding("CVE-1", "Critical", &cve_test_date(5), "zlib", "1.2"),
+            cve_test_finding("CVE-2", "High", &cve_test_date(5), "openssl", ""),
+        ];
+        sort_cve_findings(&mut by_severity, "severity");
+        let ids: Vec<&str> = by_severity.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["CVE-1", "CVE-2", "CVE-3"]);
+
+        let mut by_package = vec![
+            cve_test_finding("CVE-9", "Low", &cve_test_date(5), "zlib", ""),
+            cve_test_finding("CVE-2", "High", &cve_test_date(5), "openssl", ""),
+            cve_test_finding("CVE-1", "Critical", &cve_test_date(5), "zlib", "1.2"),
+        ];
+        sort_cve_findings(&mut by_package, "package");
+        let ids: Vec<&str> = by_package.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["CVE-2", "CVE-1", "CVE-9"]);
+
+        let mut by_age = vec![
+            cve_test_finding("CVE-3", "Low", &cve_test_date(400), "zlib", ""),
+            cve_test_finding("CVE-1", "Critical", &cve_test_date(5), "zlib", "1.2"),
+            cve_test_finding("CVE-2", "High", &cve_test_date(100), "openssl", ""),
+        ];
+        sort_cve_findings(&mut by_age, "age");
+        let ids: Vec<&str> = by_age.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["CVE-1", "CVE-2", "CVE-3"]);
+    }
+
+    #[test]
+    fn cve_group_summary_reports_counts() {
+        let findings = vec![
+            cve_test_finding("CVE-1", "Critical", &cve_test_date(10), "zlib", "1.2"),
+            cve_test_finding("CVE-2", "High", &cve_test_date(45), "openssl", ""),
+            cve_test_finding("CVE-3", "Critical", &cve_test_date(100), "zlib", ""),
+            cve_test_finding("CVE-4", "Low", &cve_test_date(400), "bash", ""),
+            cve_test_finding("CVE-5", "Medium", "", "pkg-x", ""),
+        ];
+
+        let summary = cve_group_summary(&findings, "severity");
+        assert!(summary.starts_with("Grouped by severity —"));
+        assert!(summary.contains("Critical: 2"));
+        assert!(summary.contains("High: 1"));
+        assert!(summary.contains("Medium: 1"));
+        assert!(!summary.contains("Low: 0"));
+
+        let summary = cve_group_summary(&findings, "package");
+        assert!(summary.starts_with("Grouped by package —"));
+        assert!(summary.contains("zlib (2)"));
+        assert!(summary.contains("openssl (1)"));
+        assert!(summary.contains("bash (1)"));
+        assert!(summary.contains("pkg-x (1)"));
+
+        let summary = cve_group_summary(&findings, "age");
+        assert!(summary.starts_with("Grouped by age —"));
+        assert!(summary.contains("1 · 1 · 1 · 1 · 1"));
+
+        assert_eq!(
+            cve_group_summary(&[], "severity"),
+            "Grouped by severity — no matching advisories"
+        );
     }
 }

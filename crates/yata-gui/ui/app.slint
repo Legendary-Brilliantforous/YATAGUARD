@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
-import { CheckItem, DetailItem, CategoryItem, PriorityItem, ProcessItem, StartupItem, UpdateItem, ResourceItem, ConnectionItem, ProtectionItem, QuarantineItem, CveItem, ActivityItem, AppItem } from "model.slint";
+import { CheckItem, DetailItem, CategoryItem, PriorityItem, ProcessItem, StartupItem, UpdateItem, ResourceItem, ConnectionItem, ProtectionItem, QuarantineItem, CveItem, ActivityItem, AppItem, TimelineItem } from "model.slint";
 import {
     LogoMark, StatusPill, Chip, PrimaryButton, GhostButton, CloseButton, Chevron,
     ScoreRing, StatChip, NavItem, CheckRow, PriorityCard, DetailLine, SectionLabel,
@@ -1306,6 +1306,9 @@ export component AppWindow inherits Window {
     in-out property <[DetailItem]> sel-details: [];
     in-out property <[string]> sel-refs: [];
     in-out property <string> sel-tags: "";
+    in-out property <[TimelineItem]> sel-timeline: [];
+    in-out property <string> sel-timeline-note: "";
+    in-out property <string> self-process-info: "PID – · RSS –";
 
     // Protections workspace
     in-out property <[ProtectionItem]> protections: [];
@@ -1426,6 +1429,15 @@ export component AppWindow inherits Window {
     in-out property <string> cve-source: "No local CVE database loaded";
     in-out property <string> cve-note: "";
     in-out property <bool> cve-has-data: false;
+    in-out property <string> cve-query: "";
+    in-out property <string> cve-severity: "all";
+    in-out property <string> cve-fix: "all";
+    in-out property <string> cve-age: "all";
+    in-out property <string> cve-group: "severity";
+    in-out property <string> cve-group-summary: "";
+    in-out property <bool> cve-preview: false;
+    in-out property <string> cve-preview-title: "Remediation preview";
+    in-out property <string> cve-preview-body: "";
     in-out property <string> threat-total: "0";
     in-out property <string> threat-high: "0";
     in-out property <string> threat-categories: "0";
@@ -1494,6 +1506,14 @@ export component AppWindow inherits Window {
     callback filter-protections(string);
     callback filter-connections(string);
     callback select-connection(int);
+    callback filter-cve(string);
+    callback set-cve-severity(string);
+    callback set-cve-fix(string);
+    callback set-cve-age(string);
+    callback set-cve-group(string);
+    callback request-cve-preview(string, string, string, string);
+    callback close-cve-preview();
+    callback request-cve-preview-install();
 
     // ---- Window title bar (custom frameless chrome) ------------------------
     TitleBar {
@@ -3011,7 +3031,7 @@ export component AppWindow inherits Window {
                                                 }
                                                 HorizontalLayout {
                                                     alignment: center;
-                                                    spacing: 22px;
+                                                    spacing: 14px;
                                                     InvestigationNode {
                                                         width: 100px;
                                                         height: 92px;
@@ -3038,6 +3058,16 @@ export component AppWindow inherits Window {
                                                         detail: "Observed facts";
                                                         icon: "scan";
                                                         accent: Theme.amber;
+                                                    }
+                                                    InvestigationNode {
+                                                        width: 100px;
+                                                        height: 92px;
+                                                        kind: "RELATED";
+                                                        title: root.sel-timeline.length + " events";
+                                                        detail: "Timeline & related";
+                                                        icon: "tasks";
+                                                        accent: Theme.blue;
+                                                        primary: false;
                                                     }
                                                 }
                                             }
@@ -3171,6 +3201,37 @@ export component AppWindow inherits Window {
                                                     spacing: 5px;
                                                     SectionLabel { text: "TAGS"; }
                                                     Text { text: root.sel-tags; color: Theme.mute; font-family: "Inter"; font-size: 10.5px; wrap: word-wrap; }
+                                                }
+
+                                                VerticalLayout {
+                                                    spacing: 6px;
+                                                    SectionLabel { text: "TIMELINE & RELATED EVENTS"; }
+                                                    VerticalLayout {
+                                                        spacing: 4px;
+                                                        visible: root.sel-timeline.length > 0;
+                                                        for t in root.sel-timeline : Rectangle {
+                                                            height: 44px;
+                                                            border-radius: 8px;
+                                                            background: #FFFFFF04;
+                                                            border-width: 1px;
+                                                            border-color: Theme.line-soft;
+                                                            HorizontalLayout {
+                                                                padding-left: 10px;
+                                                                padding-right: 10px;
+                                                                spacing: 8px;
+                                                                alignment: center;
+                                                                Text { text: t.time; color: Theme.mute; font-family: "DejaVu Sans Mono"; font-size: 8.5px; width: 68px; vertical-alignment: center; overflow: elide; }
+                                                                VerticalLayout {
+                                                                    horizontal-stretch: 1;
+                                                                    alignment: center;
+                                                                    spacing: 1px;
+                                                                    Text { text: t.title; color: Theme.text; font-family: "Inter"; font-size: 10px; font-weight: 600; overflow: elide; }
+                                                                    Text { text: t.detail; color: Theme.dim; font-family: "Inter"; font-size: 9.5px; overflow: elide; }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if root.sel-timeline.length == 0 : Text { text: root.sel-timeline-note; color: Theme.mute; font-family: "Inter"; font-size: 10.5px; wrap: word-wrap; }
                                                 }
                                                 Rectangle { vertical-stretch: 1; min-height: 0px; background: transparent; }
                                             }
@@ -3556,8 +3617,58 @@ export component AppWindow inherits Window {
 
                             if root.cve-note != "" : Text { text: root.cve-note; color: Theme.mute; font-family: "Inter"; font-size: 10px; overflow: elide; }
 
+                            // CVE filter bar: search plus severity, status, age and grouping
+                            VerticalLayout {
+                                width: 100%;
+                                spacing: 6px;
+                                SearchBox {
+                                    width: 280px;
+                                    placeholder: "Search CVE, package, description…";
+                                    text <=> root.cve-query;
+                                    edited(query) => { root.filter-cve(query); }
+                                }
+                                HorizontalLayout {
+                                    height: 26px;
+                                    spacing: 6px;
+                                    Text { text: "SEVERITY"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; width: 58px; vertical-alignment: center; }
+                                    ActivityFilterButton { label: "ALL"; active: root.cve-severity == "all"; clicked => { root.set-cve-severity("all"); } }
+                                    ActivityFilterButton { label: "CRITICAL"; active: root.cve-severity == "Critical"; clicked => { root.set-cve-severity("Critical"); } }
+                                    ActivityFilterButton { label: "HIGH"; active: root.cve-severity == "High"; clicked => { root.set-cve-severity("High"); } }
+                                    ActivityFilterButton { label: "MEDIUM"; active: root.cve-severity == "Medium"; clicked => { root.set-cve-severity("Medium"); } }
+                                    ActivityFilterButton { label: "LOW"; active: root.cve-severity == "Low"; clicked => { root.set-cve-severity("Low"); } }
+                                    ActivityFilterButton { label: "UNTRIAGED"; active: root.cve-severity == "Untriaged"; clicked => { root.set-cve-severity("Untriaged"); } }
+                                }
+                                HorizontalLayout {
+                                    height: 26px;
+                                    spacing: 6px;
+                                    Text { text: "STATUS"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; width: 58px; vertical-alignment: center; }
+                                    ActivityFilterButton { label: "ALL"; active: root.cve-fix == "all"; clicked => { root.set-cve-fix("all"); } }
+                                    ActivityFilterButton { label: "FIX AVAILABLE"; active: root.cve-fix == "fixed"; clicked => { root.set-cve-fix("fixed"); } }
+                                    ActivityFilterButton { label: "NO FIX YET"; active: root.cve-fix == "triage"; clicked => { root.set-cve-fix("triage"); } }
+                                }
+                                HorizontalLayout {
+                                    height: 26px;
+                                    spacing: 6px;
+                                    Text { text: "AGE"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; width: 58px; vertical-alignment: center; }
+                                    ActivityFilterButton { label: "ALL"; active: root.cve-age == "all"; clicked => { root.set-cve-age("all"); } }
+                                    ActivityFilterButton { label: "30D"; active: root.cve-age == "30d"; clicked => { root.set-cve-age("30d"); } }
+                                    ActivityFilterButton { label: "90D"; active: root.cve-age == "90d"; clicked => { root.set-cve-age("90d"); } }
+                                    ActivityFilterButton { label: "1Y"; active: root.cve-age == "1y"; clicked => { root.set-cve-age("1y"); } }
+                                }
+                                HorizontalLayout {
+                                    height: 26px;
+                                    spacing: 6px;
+                                    Text { text: "GROUP"; color: Theme.mute; font-family: "Inter"; font-size: 8.5px; font-weight: 700; letter-spacing: 0.5px; width: 58px; vertical-alignment: center; }
+                                    ActivityFilterButton { label: "BY SEVERITY"; active: root.cve-group == "severity"; clicked => { root.set-cve-group("severity"); } }
+                                    ActivityFilterButton { label: "BY PACKAGE"; active: root.cve-group == "package"; clicked => { root.set-cve-group("package"); } }
+                                    ActivityFilterButton { label: "BY AGE"; active: root.cve-group == "age"; clicked => { root.set-cve-group("age"); } }
+                                }
+                            }
+
+                            if root.cve-group-summary != "" : Text { text: root.cve-group-summary; color: Theme.mute; font-family: "Inter"; font-size: 10px; overflow: elide; }
+
                             if root.cve-has-data && root.cve-items.length > 0 : Rectangle {
-                                height: 30px + root.cve-items.length * 52px;
+                                height: 30px + root.cve-items.length * 56px;
                                 border-radius: 12px;
                                 background: Theme.card;
                                 border-width: 1px;
@@ -3581,7 +3692,7 @@ export component AppWindow inherits Window {
                                         Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: Theme.line; }
                                     }
                                     for item in root.cve-items : Rectangle {
-                                        height: 52px;
+                                        height: 56px;
                                         background: transparent;
                                         HorizontalLayout {
                                             padding-left: 12px;
@@ -3603,7 +3714,15 @@ export component AppWindow inherits Window {
                                                 Text { text: item.package + "  " + item.installed + "  →  " + (item.fixed != "" ? item.fixed : "no fixed version yet"); color: Theme.text; font-family: "DejaVu Sans Mono"; font-size: 10px; overflow: elide; }
                                                 Text { text: item.description; color: Theme.mute; font-family: "Inter"; font-size: 9.5px; overflow: elide; }
                                             }
-                                            Chip { label: item.status-label; fg: item.status-key == "fixed" ? Theme.amber : Theme.mute; bordered: false; }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 0px;
+                                                Chip { label: item.status-label; fg: item.status-key == "fixed" ? Theme.amber : Theme.mute; bordered: false; }
+                                                if item.status-key == "fixed" : GhostButton {
+                                                    label: "PREVIEW FIX";
+                                                    clicked => { root.request-cve-preview(item.id, item.package, item.installed, item.fixed); }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -5592,6 +5711,25 @@ export component AppWindow inherits Window {
             root.request-update();
         }
         cancel => { root.update-confirm = false; }
+    }
+
+    if root.cve-preview : ConfirmDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: root.cve-preview-title;
+        body: root.cve-preview-body;
+        confirm-label: "Review install plan";
+        cancel-label: "Close";
+        confirm => {
+            root.cve-preview = false;
+            root.request-cve-preview-install();
+        }
+        cancel => {
+            root.cve-preview = false;
+            root.close-cve-preview();
+        }
     }
 
     if root.startup-confirm : ConfirmDialog {
