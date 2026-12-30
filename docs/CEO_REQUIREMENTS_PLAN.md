@@ -44,17 +44,22 @@ Already largely present. Required refinements:
 ## Phase 3 — Threat Center / detection detail + Quarantine + safe action dialogs
 - **Threat Investigation** (`threats` view): graph-first view over real
   process evidence (from `MAL-802` / threat-engine process hits and file
-  findings). Selecting a node reveals process metadata (PID, parent, user,
-  exe path, command line), evidence list, timeline, related events, and the
-  check's scope/action/next step. Findings must separate observed facts from
+  findings). `MAL-802` process evidence now records observed metadata (PID,
+  parent PID, user, executable path, command line) separately from the
+  assessment, in `crates/yata-core/src/threat/process.rs` and
+  `checks/malware.rs`. Selecting a node reveals the evidence list, summary,
+  why it matters and remediation; timeline/related-events view and richer
+  graph nodes remain to be wired. Findings must separate observed facts from
   interpretation; never label a process malicious solely because it appears
   in a graph.
 - **Quarantine**: a real user-writable quarantine store
   (`$XDG_DATA_HOME/yata-guard/quarantine`, or
-  `$HOME/.local/share/yata-guard/quarantine`). Quarantined items record
-  detection reason, original location, stored copy, timestamp and status.
-  Inspect, restore and permanently delete stay separate actions; restore is
-  refused while the original path still exists (re-evaluation); permanent
+  `$HOME/.local/share/yata-guard/quarantine`). Quarantining moves a regular
+  file (symlinks rejected) into the store so the original path is isolated;
+  a failed move rolls back. Quarantined items record detection reason,
+  original location, stored copy, timestamp and status. Inspect, restore and
+  permanently delete stay separate actions; restore moves the file back and
+  is refused while the original path exists again (re-evaluation); permanent
   delete removes the stored copy and the record. Every action is appended
   to an `audit.jsonl` log. The core store is implemented in
   `crates/yata-core/src/quarantine.rs` (list, quarantine, restore, delete,

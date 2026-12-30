@@ -9,6 +9,10 @@ use std::collections::HashSet;
 #[derive(Clone, Debug)]
 pub struct ProcHit {
     pub pid: u32,
+    pub ppid: u32,
+    pub user: String,
+    pub exe: String,
+    pub cmdline: String,
     pub label: String,
     pub target: String,
     pub class: ThreatClass,
@@ -32,6 +36,41 @@ fn truncate(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Parent PID from a `/proc/<pid>/status` body, or 0 when absent/unparseable.
+fn parse_ppid(status: &str) -> u32 {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Real UID (first number on the `Uid:` line of `/proc/<pid>/status`).
+fn parse_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+}
+
+/// Look up a user name for `uid` in `/etc/passwd` content (`name:x:uid:...`).
+fn passwd_name_for_uid(passwd: &str, uid: u32) -> Option<String> {
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        fields.next()?; // password placeholder
+        let id = fields.next()?.parse::<u32>().ok()?;
+        (id == uid && !name.is_empty()).then(|| name.to_string())
+    })
+}
+
+/// Resolve a UID to its passwd name, falling back to the numeric string.
+fn resolve_user(uid: u32, passwd: &str) -> String {
+    passwd_name_for_uid(passwd, uid).unwrap_or_else(|| uid.to_string())
 }
 
 fn is_temp_location(path: &str) -> bool {
@@ -96,6 +135,10 @@ fn push_proc_hit(
     hits: &mut Vec<ProcHit>,
     seen: &mut HashSet<String>,
     pid: u32,
+    ppid: u32,
+    user: &str,
+    exe: &str,
+    cmdline: &str,
     label: &str,
     target: &str,
     rule: &str,
@@ -108,6 +151,10 @@ fn push_proc_hit(
     }
     hits.push(ProcHit {
         pid,
+        ppid,
+        user: user.to_string(),
+        exe: truncate(exe, 180),
+        cmdline: truncate(cmdline, 240),
         label: label.to_string(),
         target: truncate(target, 180),
         class,
@@ -125,6 +172,7 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return scan;
     };
+    let passwd = util::read_text("/etc/passwd").unwrap_or_default();
     for entry in entries.flatten() {
         if stop() || scan.hits.len() >= 256 {
             break;
@@ -148,6 +196,11 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
         if comm.is_empty() && exe.is_empty() && cmdline.is_empty() {
             continue;
         }
+        let status = util::read_capped(base.join("status"), 4096).unwrap_or_default();
+        let ppid = parse_ppid(&status);
+        let user = parse_uid(&status)
+            .map(|uid| resolve_user(uid, &passwd))
+            .unwrap_or_default();
         let label = if comm.is_empty() {
             format!("PID {pid}")
         } else {
@@ -164,6 +217,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                 &mut scan.hits,
                 &mut seen,
                 pid,
+                ppid,
+                &user,
+                &exe,
+                &cmdline,
                 &label,
                 target,
                 &hit.rule,
@@ -178,6 +235,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                 &mut scan.hits,
                 &mut seen,
                 pid,
+                ppid,
+                &user,
+                &exe,
+                &cmdline,
                 &label,
                 &exe,
                 "process-memfd",
@@ -192,6 +253,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                     &mut scan.hits,
                     &mut seen,
                     pid,
+                    ppid,
+                    &user,
+                    &exe,
+                    &cmdline,
                     &label,
                     binary,
                     "process-deleted-temp",
@@ -212,6 +277,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                 &mut scan.hits,
                 &mut seen,
                 pid,
+                ppid,
+                &user,
+                &exe,
+                &cmdline,
                 &label,
                 &exe,
                 "process-temp-executable",
@@ -230,6 +299,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                             &mut scan.hits,
                             &mut seen,
                             pid,
+                            ppid,
+                            &user,
+                            &exe,
+                            &cmdline,
                             &label,
                             target,
                             "process-ld-preload",
@@ -249,6 +322,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                             &mut scan.hits,
                             &mut seen,
                             pid,
+                            ppid,
+                            &user,
+                            &exe,
+                            &cmdline,
                             &label,
                             target,
                             "process-ld-audit",
@@ -294,6 +371,10 @@ pub fn scan_processes(stop: &dyn Fn() -> bool) -> ProcessScan {
                         &mut scan.hits,
                         &mut seen,
                         pid,
+                        ppid,
+                        &user,
+                        &exe,
+                        &cmdline,
                         &label,
                         &exe,
                         "process-maps-exec",
@@ -325,7 +406,10 @@ pub fn preload_entries() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{env_path_is_risky, is_runtime_jit_temp};
+    use super::{
+        env_path_is_risky, is_runtime_jit_temp, parse_ppid, parse_uid, passwd_name_for_uid,
+        resolve_user,
+    };
 
     #[test]
     fn env_path_is_risky_flags_temp_and_hidden_paths() {
@@ -351,5 +435,50 @@ mod tests {
         assert!(!is_runtime_jit_temp("/tmp/.bun-abc.so"));
         assert!(!is_runtime_jit_temp("/usr/lib/libsomething.so"));
         assert!(!is_runtime_jit_temp(""));
+    }
+
+    #[test]
+    fn ppid_is_parsed_from_status() {
+        let status =
+            "Name:\tworker\nState:\tS (sleeping)\nPPid:\t4242\nUid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(parse_ppid(status), 4242);
+        assert_eq!(parse_ppid("Name:\tinit\n"), 0);
+        assert_eq!(parse_ppid("PPid:\tnot-a-number\n"), 0);
+        assert_eq!(parse_ppid(""), 0);
+    }
+
+    #[test]
+    fn real_uid_uses_first_uid_field() {
+        let status = "Name:\tworker\nUid:\t1000\t0\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(parse_uid(status), Some(1000));
+        assert_eq!(parse_uid("Uid:\t65534\t65534\t65534\t65534\n"), Some(65534));
+        assert_eq!(parse_uid("Name:\tworker\n"), None);
+        assert_eq!(parse_uid("Uid:\t\tnope\n"), None);
+        assert_eq!(parse_uid(""), None);
+    }
+
+    #[test]
+    fn passwd_entry_resolves_uid_name() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      alice:x:4242:4242:Alice:/home/alice:/bin/sh\n\
+                      svc:x:5000:5000:Service:/nonexistent:/usr/sbin/nologin\n";
+        assert_eq!(passwd_name_for_uid(passwd, 0).as_deref(), Some("root"));
+        assert_eq!(passwd_name_for_uid(passwd, 4242).as_deref(), Some("alice"));
+        assert_eq!(passwd_name_for_uid(passwd, 9999), None);
+        assert_eq!(passwd_name_for_uid("", 4242), None);
+        // malformed lines are ignored without breaking later entries
+        let malformed = "broken\nalice:x:4242:4242:Alice:/home/alice:/bin/sh\n";
+        assert_eq!(
+            passwd_name_for_uid(malformed, 4242).as_deref(),
+            Some("alice")
+        );
+    }
+
+    #[test]
+    fn resolve_user_falls_back_to_numeric_uid() {
+        let passwd = "alice:x:4242:4242:Alice:/home/alice:/bin/sh\n";
+        assert_eq!(resolve_user(4242, passwd), "alice");
+        assert_eq!(resolve_user(9999, passwd), "9999");
+        assert_eq!(resolve_user(9999, ""), "9999");
     }
 }

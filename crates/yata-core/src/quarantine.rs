@@ -84,17 +84,34 @@ impl QuarantineStore {
         write_atomic(&path, &text).map_err(|e| format!("could not write the quarantine store: {e}"))
     }
 
-    /// Copy a file into the store and record it. The caller confirms.
+    /// Move a regular file into the store and record it. The caller confirms.
     pub fn quarantine(&self, path: &str, reason: &str) -> Result<QuarantineItem, String> {
         let source = Path::new(path);
-        if !source.is_file() {
-            return Err(format!("not a file: {path}"));
+        let metadata =
+            fs::symlink_metadata(source).map_err(|e| format!("could not inspect {path}: {e}"))?;
+        if !metadata.file_type().is_file() {
+            return Err(format!("not a regular file: {path}"));
         }
+        self.ensure_dir()
+            .map_err(|e| format!("could not create the quarantine store: {e}"))?;
         let digest = sha256_hex(path.as_bytes());
         let id = format!("q-{}", &digest[..16]);
+        let mut items = self.load()?;
+        if items
+            .iter()
+            .any(|i| i.id == id && i.status == QuarantineStatus::Active)
+        {
+            return Err(format!("already quarantined: {id}"));
+        }
         let stored_path = self.dir.join(&id);
         fs::copy(source, &stored_path)
             .map_err(|e| format!("could not copy {path} to the quarantine store: {e}"))?;
+        if let Err(e) = fs::remove_file(source) {
+            let _ = fs::remove_file(&stored_path);
+            return Err(format!(
+                "could not remove original {path} after quarantining: {e}"
+            ));
+        }
         let item = QuarantineItem {
             id: id.clone(),
             path: path.to_string(),
@@ -103,12 +120,12 @@ impl QuarantineStore {
             quarantined_at: util::now_iso(),
             status: QuarantineStatus::Active,
         };
-        let mut items = self.load()?;
-        if items.iter().any(|i| i.id == id) {
-            return Err(format!("already quarantined: {id}"));
-        }
+        items.retain(|i| i.id != id);
         items.push(item.clone());
-        self.save(&items)?;
+        if let Err(e) = self.save(&items) {
+            let _ = fs::rename(&stored_path, source);
+            return Err(e);
+        }
         self.log(&format!("quarantined {path} reason={reason:?}"));
         Ok(item)
     }
@@ -222,61 +239,150 @@ mod tests {
         store
     }
 
+    fn temp_workdir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yata-q-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     fn sample_file(dir: &Path) -> String {
         let path = dir.join("payload.sh");
         fs::write(&path, "#!/bin/sh\necho bad\n").unwrap();
         path.to_string_lossy().into_owned()
     }
 
+    fn cleanup(dir: &Path) {
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
-    fn quarantine_copies_file_and_lists_it() {
-        let dir = std::env::temp_dir().join(format!("yata-q-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let store = temp_store("copies");
+    fn quarantine_removes_original_and_creates_stored_copy() {
+        let dir = temp_workdir("isolate");
+        let store = temp_store("isolate");
         let path = sample_file(&dir);
         let item = store.quarantine(&path, "user confirmed").unwrap();
         assert_eq!(item.status, QuarantineStatus::Active);
+        assert_eq!(item.reason, "user confirmed");
         assert!(item.stored_path.ends_with(&item.id));
+        assert!(!Path::new(&path).exists());
         assert!(Path::new(&item.stored_path).is_file());
         let items = store.list().unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id, item.id);
+        assert_eq!(items[0], item);
+        cleanup(&dir);
+        cleanup(&store.dir);
+    }
+
+    #[test]
+    fn restore_succeeds_after_quarantine_and_recreates_original() {
+        let dir = temp_workdir("restore-ok");
+        let store = temp_store("restore-ok");
+        let path = sample_file(&dir);
+        let item = store.quarantine(&path, "user confirmed").unwrap();
+        assert!(!Path::new(&path).exists());
+        assert!(store.restore(&item.id).unwrap());
+        assert!(Path::new(&path).is_file());
+        assert!(!Path::new(&item.stored_path).exists());
+        let items = store.list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, QuarantineStatus::Restored);
+        cleanup(&dir);
+        cleanup(&store.dir);
+    }
+
+    #[test]
+    fn requarantine_after_restore_succeeds() {
+        let dir = temp_workdir("requarantine");
+        let store = temp_store("requarantine");
+        let path = sample_file(&dir);
+        let first = store.quarantine(&path, "user confirmed").unwrap();
+        assert!(store.restore(&first.id).unwrap());
+        assert!(Path::new(&path).is_file());
+        let second = store.quarantine(&path, "user confirmed again").unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.status, QuarantineStatus::Active);
+        assert_eq!(second.reason, "user confirmed again");
+        assert!(Path::new(&second.stored_path).is_file());
+        assert!(!Path::new(&path).exists());
+        let items = store.list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0], second);
+        cleanup(&dir);
+        cleanup(&store.dir);
     }
 
     #[test]
     fn restore_is_refused_while_original_exists() {
-        let dir = std::env::temp_dir().join(format!("yata-q2-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let store = temp_store("restore");
+        let dir = temp_workdir("restore-blocked");
+        let store = temp_store("restore-blocked");
         let path = sample_file(&dir);
         let item = store.quarantine(&path, "user confirmed").unwrap();
-        // Original still exists: restore must be refused.
+        // Original path exists again: restore must be refused.
+        fs::write(&path, "replacement\n").unwrap();
         assert!(store.restore(&item.id).is_err());
-        // Simulate the original being removed.
-        fs::remove_file(dir.join("payload.sh")).unwrap();
-        assert!(store.restore(&item.id).unwrap());
-        assert!(Path::new(&path).is_file());
-        assert_eq!(store.list().unwrap()[0].status, QuarantineStatus::Restored);
+        assert_eq!(store.list().unwrap()[0].status, QuarantineStatus::Active);
+        cleanup(&dir);
+        cleanup(&store.dir);
     }
 
     #[test]
     fn delete_removes_the_record_and_stored_copy() {
-        let dir = std::env::temp_dir().join(format!("yata-q3-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = temp_workdir("delete");
         let store = temp_store("delete");
         let path = sample_file(&dir);
         let item = store.quarantine(&path, "user confirmed").unwrap();
         assert!(store.delete(&item.id).unwrap());
         assert!(store.list().unwrap().is_empty());
         assert!(!Path::new(&item.stored_path).exists());
+        cleanup(&dir);
+        cleanup(&store.dir);
     }
 
     #[test]
     fn quarantine_of_missing_file_fails() {
         let store = temp_store("missing");
-        assert!(store.quarantine("/nonexistent/file.sh", "r").is_err());
+        let dir = temp_workdir("missing");
+        let missing = dir.join("nonexistent.sh");
+        assert!(store
+            .quarantine(missing.to_str().unwrap(), "user confirmed")
+            .is_err());
+        cleanup(&dir);
+        cleanup(&store.dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quarantine_of_symlink_fails() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_workdir("symlink");
+        let store = temp_store("symlink");
+        let target = sample_file(&dir);
+        let link = dir.join("link.sh");
+        symlink(&target, &link).unwrap();
+        assert!(store
+            .quarantine(link.to_str().unwrap(), "user confirmed")
+            .is_err());
+        assert!(Path::new(&target).is_file());
+        assert!(store.list().unwrap().is_empty());
+        cleanup(&dir);
+        cleanup(&store.dir);
+    }
+
+    #[test]
+    fn audit_log_records_quarantine() {
+        let dir = temp_workdir("audit");
+        let store = temp_store("audit");
+        let path = sample_file(&dir);
+        let item = store.quarantine(&path, "user confirmed").unwrap();
+        let audit = store.dir.join("audit.jsonl");
+        assert!(audit.is_file());
+        let text = fs::read_to_string(&audit).unwrap();
+        assert!(text.contains("quarantined"));
+        assert!(text.contains(&item.path));
+        assert!(text.contains("user confirmed"));
+        cleanup(&dir);
+        cleanup(&store.dir);
     }
 }
