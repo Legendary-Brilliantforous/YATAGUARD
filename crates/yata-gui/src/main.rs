@@ -59,6 +59,13 @@ struct State {
     startup_items: Vec<StartupItem>,
     startup_entries: Vec<yata_core::startup::StartupEntry>,
     update_items: Vec<UpdateItem>,
+    cve_items: Vec<CveItem>,
+    cve_total: String,
+    cve_fixed: String,
+    cve_triage: String,
+    cve_source: String,
+    cve_note: String,
+    cve_has_data: bool,
     resource_items: Vec<ResourceItem>,
     settings_items: Vec<ResourceItem>,
     protection_filter: String,
@@ -124,6 +131,13 @@ impl State {
             startup_items: Vec::new(),
             startup_entries: Vec::new(),
             update_items: Vec::new(),
+            cve_items: Vec::new(),
+            cve_total: "0".to_string(),
+            cve_fixed: "0".to_string(),
+            cve_triage: "0".to_string(),
+            cve_source: "No local CVE database loaded".to_string(),
+            cve_note: String::new(),
+            cve_has_data: false,
             resource_items: Vec::new(),
             settings_items: Vec::new(),
             protection_filter: String::new(),
@@ -793,6 +807,81 @@ fn refresh_startup_data(state: &mut State) {
         })
         .collect();
     state.startup_entries = entries;
+}
+
+/// Load the local CVE/advisory dataset and evaluate applicability against
+/// the installed package versions. Never fetches anything at runtime.
+fn refresh_cve_data(state: &mut State) {
+    match yata_core::cve::load_dataset() {
+        Ok(db) => {
+            let installed = yata_core::cve::installed_packages();
+            let mut findings = yata_core::cve::applicable_findings(&db, &installed);
+            findings.sort_by(|a, b| {
+                a.severity_rank()
+                    .cmp(&b.severity_rank())
+                    .then_with(|| b.has_fixed_version().cmp(&a.has_fixed_version()))
+                    .then_with(|| a.id.cmp(&b.id))
+                    .then_with(|| a.package.cmp(&b.package))
+            });
+            let total = findings.len();
+            let fixed = findings.iter().filter(|f| f.has_fixed_version()).count();
+            let triage = total.saturating_sub(fixed);
+            const MAX_ROWS: usize = 60;
+            let shown = total.min(MAX_ROWS);
+            state.cve_items = findings
+                .into_iter()
+                .take(MAX_ROWS)
+                .map(|f| {
+                    let has_fix = f.has_fixed_version();
+                    CveItem {
+                        id: f.id.into(),
+                        severity: f.severity.into(),
+                        package: f.package.into(),
+                        installed: f.installed_version.into(),
+                        fixed: f.fixed_version.into(),
+                        status_label: if has_fix {
+                            "UPDATE AVAILABLE".into()
+                        } else {
+                            "NO FIX YET".into()
+                        },
+                        status_key: if has_fix {
+                            "fixed".into()
+                        } else {
+                            "triage".into()
+                        },
+                        date: f.public_date.get(..10).unwrap_or("").to_string().into(),
+                        description: f.description.into(),
+                    }
+                })
+                .collect();
+            state.cve_total = total.to_string();
+            state.cve_fixed = fixed.to_string();
+            state.cve_triage = triage.to_string();
+            state.cve_source = format!(
+                "Local dataset: {} · {} · dataset generated {} · OVAL {}",
+                db.source, db.release, db.generated_at, db.oval_timestamp
+            );
+            state.cve_note = if total > shown {
+                format!(
+                    "Showing the top {shown} of {total} applicable advisories, highest severity first"
+                )
+            } else if total > 0 {
+                format!("{total} applicable advisories, highest severity first")
+            } else {
+                String::new()
+            };
+            state.cve_has_data = true;
+        }
+        Err(message) => {
+            state.cve_items.clear();
+            state.cve_total = "0".to_string();
+            state.cve_fixed = "0".to_string();
+            state.cve_triage = "0".to_string();
+            state.cve_source = format!("No local CVE database: {message}");
+            state.cve_note = String::new();
+            state.cve_has_data = false;
+        }
+    }
 }
 
 fn installed_package_versions() -> std::collections::HashMap<String, String> {
@@ -2201,6 +2290,13 @@ fn refresh_all(ui: &AppWindow, state: &State) {
             .into(),
     );
     ui.set_update_items(ModelRc::new(VecModel::from(state.update_items.clone())));
+    ui.set_cve_items(ModelRc::new(VecModel::from(state.cve_items.clone())));
+    ui.set_cve_total(state.cve_total.clone().into());
+    ui.set_cve_fixed(state.cve_fixed.clone().into());
+    ui.set_cve_triage(state.cve_triage.clone().into());
+    ui.set_cve_source(state.cve_source.clone().into());
+    ui.set_cve_note(state.cve_note.clone().into());
+    ui.set_cve_has_data(state.cve_has_data);
     ui.set_resource_items(ModelRc::new(VecModel::from(state.resource_items.clone())));
     ui.set_live_summary(state.live_summary.clone().into());
     ui.set_system_update_summary(state.system_update_summary.clone().into());
@@ -2884,6 +2980,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.overview = false;
                         state.view = "vulnerabilities".to_string();
                         state.category = Some(Category::Updates);
+                        refresh_cve_data(&mut state);
                     }
                     "quarantine" => {
                         state.overview = false;
@@ -3557,6 +3654,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.overview = false;
                     state.view = "vulnerabilities".to_string();
                     state.category = Some(Category::Updates);
+                    refresh_cve_data(&mut state);
                 }
                 "quarantine" => {
                     state.overview = false;

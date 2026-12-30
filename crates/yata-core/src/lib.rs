@@ -13,6 +13,7 @@
 
 pub mod checks;
 pub mod context;
+pub mod cve;
 pub mod engine;
 pub mod model;
 pub mod quarantine;
