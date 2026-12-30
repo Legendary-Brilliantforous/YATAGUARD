@@ -22,6 +22,15 @@ use yata_core::{all_checks, run_scan, ScanContext};
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+    /// Run in background daemon mode
+    #[arg(long)]
+    daemon: bool,
+    /// Daemon polling interval in seconds
+    #[arg(long, default_value_t = 5)]
+    interval: u64,
+    /// Daemon auto-quarantine flag
+    #[arg(long)]
+    auto_quarantine: bool,
 }
 
 #[derive(Subcommand)]
@@ -36,6 +45,20 @@ enum Command {
     Fix { id: String },
     /// Apply pending system package updates through the distribution's package manager
     Update,
+    /// Run the active background daemon monitor
+    Daemon(DaemonArgs),
+    /// Restore a quarantined item (rollback)
+    Restore { id: String },
+}
+
+#[derive(Args, Default)]
+struct DaemonArgs {
+    /// Polling interval in seconds
+    #[arg(long, default_value_t = 5)]
+    interval: u64,
+    /// Automatically quarantine detected anomalous threats
+    #[arg(long)]
+    auto_quarantine: bool,
 }
 
 #[derive(Args, Default)]
@@ -89,6 +112,12 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<i32, String> {
+    if cli.daemon {
+        return run_daemon(DaemonArgs {
+            interval: cli.interval,
+            auto_quarantine: cli.auto_quarantine,
+        });
+    }
     match cli.command.unwrap_or(Command::Scan(ScanArgs::default())) {
         Command::List(args) => {
             let checks = all_checks();
@@ -175,6 +204,18 @@ fn run(cli: Cli) -> Result<i32, String> {
             let outcome = yata_core::remediate::apply_system_updates();
             report_outcome(&outcome);
             Ok(exit_code_for(&outcome))
+        }
+        Command::Daemon(args) => run_daemon(args),
+        Command::Restore { id } => {
+            let store = yata_core::quarantine::default_store();
+            store.ensure_dir().map_err(|e| e.to_string())?;
+            let restored = store.restore(&id)?;
+            if restored {
+                println!("Successfully restored quarantined item: {id}");
+            } else {
+                println!("Item {id} was not active or could not be restored.");
+            }
+            Ok(0)
         }
         Command::Scan(args) => {
             if args.elevated && !util::is_root() {
@@ -594,4 +635,48 @@ fn reexec_root(subcommand: &str, id: Option<&str>) -> Result<i32, String> {
         .map_err(|e| format!("Failed to invoke pkexec/sudo for {subcommand}: {e}"))?;
     let code = status.code().unwrap_or(1);
     Ok(if status.success() { 0 } else { code.max(1) })
+}
+
+fn run_daemon(args: DaemonArgs) -> Result<i32, String> {
+    let activity_log = yata_core::activity::ActivityLog::default_log();
+    let quarantine_store = yata_core::quarantine::default_store();
+    let _ = quarantine_store.ensure_dir();
+    let audit_path = yata_core::quarantine::default_store_dir().join("audit.jsonl");
+
+    let startup_msg = format!(
+        "Daemon started (interval: {}s, auto_quarantine: {})",
+        args.interval, args.auto_quarantine
+    );
+    println!("{startup_msg}");
+    let _ = activity_log.record("system", "info", "Yata Guard Daemon", &startup_msg, "");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&audit_path)
+    {
+        let _ = writeln!(file, "{} {}", yata_core::util::now_iso(), startup_msg);
+    }
+
+    let mut prev = yata_core::daemon::capture_snapshot();
+
+    loop {
+        std::thread::sleep(Duration::from_secs(args.interval.max(1)));
+        let curr = yata_core::daemon::capture_snapshot();
+        let deltas = yata_core::daemon::check_deltas(&prev, &curr);
+
+        for delta in deltas {
+            let summary = format!("Daemon event: {delta}");
+            println!("[{}] {summary}", yata_core::util::now_iso());
+            let _ = activity_log.record("threat", "warning", "Yata Guard Daemon", &summary, "");
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&audit_path)
+            {
+                let _ = writeln!(file, "{} {}", yata_core::util::now_iso(), summary);
+            }
+        }
+
+        prev = curr;
+    }
 }

@@ -16,6 +16,7 @@ pub mod apps;
 pub mod checks;
 pub mod context;
 pub mod cve;
+pub mod daemon;
 pub mod engine;
 pub mod model;
 pub mod quarantine;
