@@ -194,6 +194,8 @@ pub struct Detail {
     pub value: String,
     pub status: Status,
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl Detail {
@@ -203,6 +205,7 @@ impl Detail {
             value: value.into(),
             status: Status::Info,
             note: None,
+            path: None,
         }
     }
 
@@ -213,6 +216,11 @@ impl Detail {
 
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
         self
     }
 }

@@ -42,6 +42,12 @@ const PRELOAD_FADE_MS: u64 = 340;
 /// startup restore watch never fights a deliberate choice.
 static USER_WINDOW_ACTION: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ThreatCandidate {
+    path: String,
+    reason: String,
+}
+
 struct State {
     metas: Vec<&'static CheckMeta>,
     report: Option<ScanReport>,
@@ -110,6 +116,9 @@ struct State {
     swap_text: String,
     network_recv_total_text: String,
     network_sent_total_text: String,
+    allowed_threat_paths: HashSet<String>,
+    threat_prompt: bool,
+    threat_queue: Vec<ThreatCandidate>,
 }
 
 impl State {
@@ -182,12 +191,80 @@ impl State {
             swap_text: "–".to_string(),
             network_recv_total_text: "0 B".to_string(),
             network_sent_total_text: "0 B".to_string(),
+            allowed_threat_paths: HashSet::new(),
+            threat_prompt: false,
+            threat_queue: Vec::new(),
         }
     }
 
     fn scanning(&self) -> bool {
         self.cancel.is_some()
     }
+}
+
+fn threat_reason(path: &str, detail: &Detail) -> String {
+    let mut parts = Vec::new();
+    let label = detail.label.trim();
+    if !label.is_empty() && label != path {
+        parts.push(label.to_string());
+    }
+    let value = detail.value.trim();
+    if !value.is_empty() {
+        parts.push(value.to_string());
+    }
+    if let Some(note) = detail
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+    {
+        parts.push(note.to_string());
+    }
+    if parts.is_empty() {
+        "threat finding".to_string()
+    } else {
+        parts.join(" — ")
+    }
+}
+
+fn threat_candidates_from_report(
+    report: &ScanReport,
+    allowed: &HashSet<String>,
+) -> Vec<ThreatCandidate> {
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for check in &report.checks {
+        for detail in &check.outcome.details {
+            if !matches!(detail.status, Status::Fail | Status::Warning) {
+                continue;
+            }
+            let Some(path) = detail.path.as_deref() else {
+                continue;
+            };
+            if path.is_empty() || allowed.contains(path) || !seen.insert(path.to_string()) {
+                continue;
+            }
+            candidates.push(ThreatCandidate {
+                path: path.to_string(),
+                reason: threat_reason(path, detail),
+            });
+        }
+    }
+    candidates
+}
+
+fn is_existing_regular_file(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
+fn collect_threat_candidates(
+    report: &ScanReport,
+    allowed: &HashSet<String>,
+) -> Vec<ThreatCandidate> {
+    threat_candidates_from_report(report, allowed)
+        .into_iter()
+        .filter(|candidate| is_existing_regular_file(&candidate.path))
+        .collect()
 }
 
 thread_local! {
@@ -1206,6 +1283,36 @@ fn visible_items(state: &State) -> Vec<CheckItem> {
 // Refreshing the window from state (always called on the UI thread)
 // ---------------------------------------------------------------------------
 
+fn publish_threat_prompt(ui: &AppWindow, state: &State) {
+    if state.threat_prompt {
+        if let Some(candidate) = state.threat_queue.first() {
+            let remaining = state.threat_queue.len();
+            ui.set_threat_prompt(true);
+            ui.set_threat_count(
+                format!(
+                    "{} awaiting a decision",
+                    plural(remaining, "threat file", "threat files")
+                )
+                .into(),
+            );
+            ui.set_threat_path(candidate.path.clone().into());
+            ui.set_threat_reason(candidate.reason.clone().into());
+            ui.set_threat_title("Threat detected".into());
+            ui.set_threat_body(
+                "A scan observed a threat finding in a file on this machine. No action has been taken yet. Review the file and choose whether to quarantine it, allow it to run, or decide later."
+                    .into(),
+            );
+            return;
+        }
+    }
+    ui.set_threat_prompt(false);
+    ui.set_threat_count("".into());
+    ui.set_threat_path("".into());
+    ui.set_threat_reason("".into());
+    ui.set_threat_title("Threat detected".into());
+    ui.set_threat_body("".into());
+}
+
 fn refresh_page(ui: &AppWindow, state: &State) {
     let scanning = state.scanning();
     let (title, subtitle, view, active_category) = if state.view == "tasks" {
@@ -1320,6 +1427,7 @@ fn refresh_page(ui: &AppWindow, state: &State) {
     ui.set_active_category(active_category.into());
     ui.set_page_title(title.into());
     ui.set_page_subtitle(subtitle.into());
+    publish_threat_prompt(ui, state);
 }
 
 fn refresh_summary(ui: &AppWindow, state: &State) {
@@ -2587,6 +2695,8 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
                     }
                     st.cancel = None;
                     if cancelled {
+                        st.threat_prompt = false;
+                        st.threat_queue.clear();
                         return Some((false, None));
                     }
                     st.report = Some(report);
@@ -2613,6 +2723,20 @@ fn start_scan(ui: &AppWindow, state: &mut State) {
                             .map(|(index, _)| index);
                         st.selected = top;
                     }
+                    let candidates = match st.report.as_ref() {
+                        Some(report) => collect_threat_candidates(report, &st.allowed_threat_paths),
+                        None => Vec::new(),
+                    };
+                    for candidate in candidates {
+                        if !st
+                            .threat_queue
+                            .iter()
+                            .any(|queued| queued.path == candidate.path)
+                        {
+                            st.threat_queue.push(candidate);
+                        }
+                    }
+                    st.threat_prompt = !st.threat_queue.is_empty();
                     let duration = st
                         .report
                         .as_ref()
@@ -3509,6 +3633,119 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Threat decision prompt: explicit quarantine, allow-for-session or defer.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_threat_quarantine(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.get_action_busy() {
+                app.set_notice("Another action is already running.".into());
+                return;
+            }
+            let candidate = STATE.with(|s| s.borrow().threat_queue.first().cloned());
+            let Some(candidate) = candidate else {
+                STATE.with(|s| publish_threat_prompt(&app, &s.borrow()));
+                return;
+            };
+            let path = candidate.path;
+            let reason = candidate.reason;
+            app.set_action_busy(true);
+            let weak2 = weak.clone();
+            std::thread::spawn(move || {
+                let result = yata_core::quarantine::default_store().quarantine(&path, &reason);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(app) = weak2.upgrade() else { return };
+                    app.set_action_busy(false);
+                    match result {
+                        Ok(item) => {
+                            let quarantined = item.path;
+                            STATE.with(|s| {
+                                let mut state = s.borrow_mut();
+                                state
+                                    .threat_queue
+                                    .retain(|queued| queued.path != quarantined);
+                                state.threat_prompt = !state.threat_queue.is_empty();
+                                refresh_all(&app, &state);
+                            });
+                            show_notice(
+                                &app,
+                                format!(
+                                    "Quarantined {}. The file was moved into the quarantine store.",
+                                    shorten_path(Path::new(&quarantined))
+                                ),
+                            );
+                        }
+                        Err(message) => {
+                            show_notice(
+                                &app,
+                                format!(
+                                    "Could not quarantine {}. {message}",
+                                    shorten_path(Path::new(&path))
+                                ),
+                            );
+                            STATE.with(|s| publish_threat_prompt(&app, &s.borrow()));
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_request_threat_allow(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.get_action_busy() {
+                app.set_notice("Another action is already running.".into());
+                return;
+            }
+            let allowed = STATE.with(|s| {
+                let mut state = s.borrow_mut();
+                let path = state.threat_queue.first().map(|c| c.path.clone());
+                if let Some(path) = &path {
+                    state.allowed_threat_paths.insert(path.clone());
+                    state.threat_queue.remove(0);
+                }
+                state.threat_prompt = !state.threat_queue.is_empty();
+                refresh_all(&app, &state);
+                path
+            });
+            if let Some(path) = allowed {
+                show_notice(
+                    &app,
+                    format!(
+                        "Allowed {} to run for this session; it will not be prompted again.",
+                        shorten_path(Path::new(&path))
+                    ),
+                );
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_request_threat_defer(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.get_action_busy() {
+                app.set_notice("Another action is already running.".into());
+                return;
+            }
+            let had_candidates = STATE.with(|s| {
+                let mut state = s.borrow_mut();
+                let had = !state.threat_queue.is_empty();
+                state.threat_queue.clear();
+                state.threat_prompt = false;
+                refresh_all(&app, &state);
+                had
+            });
+            if had_candidates {
+                show_notice(
+                    &app,
+                    "Decided later: no action was taken and the file was not allowed to run."
+                        .into(),
+                );
+            }
+        });
+    }
+
     // Restore the toggle visuals if the user cancels the review dialog.
     {
         let weak = ui.as_weak();
@@ -3865,5 +4102,45 @@ mod tests {
             "{\"ok\":true}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn threat_candidates_dedupe_filter_and_skip_allowed() {
+        let mut state = sample_state();
+        let report = state.report.as_mut().expect("sample report");
+        let check = report
+            .checks
+            .iter_mut()
+            .find(|check| check.meta.id == "MAL-807")
+            .expect("MAL-807 in sample report");
+        check.outcome.status = Status::Fail;
+        check.outcome.details = vec![
+            Detail::new("Worm · /tmp/bad", "Worm.Signature: matched")
+                .with_status(Status::Fail)
+                .with_note("high-confidence threat indicator")
+                .with_path("/tmp/bad"),
+            Detail::new("Worm · /tmp/bad", "duplicate finding")
+                .with_status(Status::Warning)
+                .with_path("/tmp/bad"),
+            Detail::new("/home/user/.payload", "hidden executable")
+                .with_status(Status::Warning)
+                .with_path("/home/user/.payload"),
+            Detail::new("Allowed", "allowed finding")
+                .with_status(Status::Warning)
+                .with_path("/tmp/allowed"),
+            Detail::new("Info", "informational")
+                .with_status(Status::Info)
+                .with_path("/tmp/info"),
+            Detail::new("Preload", "aggregate").with_status(Status::Fail),
+        ];
+        let mut allowed = HashSet::new();
+        allowed.insert("/tmp/allowed".to_string());
+        let candidates = threat_candidates_from_report(report, &allowed);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].path, "/tmp/bad");
+        assert!(candidates[0].reason.contains("Worm.Signature: matched"));
+        assert!(candidates[0].reason.contains("high-confidence"));
+        assert_eq!(candidates[1].path, "/home/user/.payload");
+        assert_eq!(candidates[1].reason, "hidden executable");
     }
 }

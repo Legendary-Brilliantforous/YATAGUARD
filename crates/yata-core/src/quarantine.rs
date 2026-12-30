@@ -195,15 +195,26 @@ impl QuarantineStore {
     }
 
     fn log(&self, message: &str) {
-        let Ok(mut file) = fs::OpenOptions::new()
+        if let Ok(mut file) = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.dir.join("audit.jsonl"))
-        else {
-            return;
+        {
+            let _ = writeln!(file, "{} {}", util::now_iso(), message);
+            let _ = file.flush();
+        }
+        let severity = if message.starts_with("quarantined") {
+            "warning"
+        } else {
+            "info"
         };
-        let _ = writeln!(file, "{} {}", util::now_iso(), message);
-        let _ = file.flush();
+        let _ = crate::activity::ActivityLog::default_log().record(
+            "quarantine",
+            severity,
+            "Quarantine",
+            message,
+            "",
+        );
     }
 }
 

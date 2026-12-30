@@ -11,6 +11,8 @@
 //! explicitly asks for a fix (`yata-cli fix <ID>` or the GUI Fix button), and
 //! every fix requires administrator privileges and confirmation.
 
+pub mod activity;
+pub mod apps;
 pub mod checks;
 pub mod context;
 pub mod cve;
