@@ -132,15 +132,48 @@ pub fn severity_rank(severity: &str) -> u8 {
     }
 }
 
-/// The default override location: `$XDG_DATA_HOME/yata-guard/cve/dataset.json`
-/// or `$HOME/.local/share/yata-guard/cve/dataset.json`.
-pub fn override_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
+/// Detect OS codename and version ID from `/etc/os-release`.
+pub fn detect_os_release() -> (String, String) {
+    let text = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let mut codename = String::new();
+    let mut version_id = String::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("UBUNTU_CODENAME=") {
+            codename = v.trim_matches('"').to_string();
+        } else if let Some(v) = line.strip_prefix("VERSION_CODENAME=") {
+            if codename.is_empty() {
+                codename = v.trim_matches('"').to_string();
+            }
+        } else if let Some(v) = line.strip_prefix("VERSION_ID=") {
+            version_id = v.trim_matches('"').to_string();
+        }
+    }
+    (codename, version_id)
+}
+
+/// Potential override paths per device/release in `$XDG_DATA_HOME/yata-guard/cve/`:
+/// checks release-specific dataset files first (e.g. `dataset-noble.json`, `dataset-25.04.json`),
+/// falling back to `dataset.json`.
+pub fn override_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let Some(base) = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
-        })?;
-    Some(base.join("yata-guard").join("cve").join("dataset.json"))
+        })
+    else {
+        return paths;
+    };
+    let cve_dir = base.join("yata-guard").join("cve");
+    let (codename, version_id) = detect_os_release();
+    if !codename.is_empty() {
+        paths.push(cve_dir.join(format!("dataset-{codename}.json")));
+    }
+    if !version_id.is_empty() {
+        paths.push(cve_dir.join(format!("dataset-{version_id}.json")));
+    }
+    paths.push(cve_dir.join("dataset.json"));
+    paths
 }
 
 pub fn parse_dataset(text: &str) -> Result<CveDataset, String> {
@@ -152,10 +185,10 @@ pub fn embedded_dataset() -> Result<CveDataset, String> {
     parse_dataset(EMBEDDED_DATASET)
 }
 
-/// Load the local CVE dataset: a user-supplied local override if present,
-/// otherwise the embedded snapshot. Never touches the network.
+/// Load the local CVE dataset: checks release-specific user overrides per device first,
+/// falling back to the default override and the embedded snapshot. Never touches network.
 pub fn load_dataset() -> Result<CveDataset, String> {
-    if let Some(path) = override_path() {
+    for path in override_paths() {
         if path.is_file() {
             let text = fs::read_to_string(&path)
                 .map_err(|e| format!("could not read {}: {e}", path.display()))?;
