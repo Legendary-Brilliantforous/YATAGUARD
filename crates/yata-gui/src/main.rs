@@ -3646,6 +3646,8 @@ fn main() -> Result<(), slint::PlatformError> {
     STATE.with(|s| {
         let mut state = s.borrow_mut();
         set_host(&ui, &state);
+        refresh_startup_data(&mut state);
+        refresh_app_data(&mut state);
         refresh_all(&ui, &mut state);
     });
 
@@ -3704,6 +3706,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.overview = false;
                         state.view = "apps".to_string();
                         state.category = None;
+                        refresh_startup_data(&mut state);
                         refresh_app_data(&mut state);
                     }
                     "protections" => {
@@ -4387,11 +4390,12 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_request_startup_toggle_review(move |id: SharedString, enable: bool| {
             let id = id.to_string();
             let entry = STATE.with(|s| {
-                s.borrow()
-                    .startup_entries
-                    .iter()
-                    .find(|e| e.id == id)
-                    .cloned()
+                let mut state = s.borrow_mut();
+                if let Some(entry) = state.startup_entries.iter().find(|e| e.id == id).cloned() {
+                    return Some(entry);
+                }
+                refresh_startup_data(&mut state);
+                state.startup_entries.iter().find(|e| e.id == id).cloned()
             });
             if let Some(app) = weak.upgrade() {
                 match entry {
@@ -4819,6 +4823,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.overview = false;
                     state.view = "apps".to_string();
                     state.category = None;
+                    refresh_startup_data(&mut state);
                     refresh_app_data(&mut state);
                 }
                 "updates" => {

@@ -15,7 +15,7 @@ use std::time::Duration;
 /// One startup entry shown in the GUI Startup Apps screen.
 #[derive(Clone, Debug)]
 pub struct StartupEntry {
-    /// Stable identifier used for toggles, e.g. `xdg-user:<path>`,
+    /// Stable identifier used for toggles, e.g. `xdg-user:<file>`,
     /// `xdg-sys:<file>` or `unit:<name>`.
     pub id: String,
     pub name: String,
@@ -115,17 +115,16 @@ fn push_desktop_entries(
     }
 }
 
-/// Collect every startup entry visible to the current user: XDG autostart
-/// entries (user and system) and enabled systemd user services.
-pub fn list_startup_entries() -> Vec<StartupEntry> {
+/// List system and user XDG autostart entries from the given directories.
+///
+/// A user override with only `Hidden=true` disables the matching system entry.
+fn collect_autostart_entries(
+    system_autostart: &Path,
+    user_autostart: Option<&Path>,
+) -> Vec<StartupEntry> {
     let mut entries = Vec::new();
-    let home = home_dir();
-    let user_autostart = home.as_ref().map(|h| h.join(".config/autostart"));
-    let system_autostart = PathBuf::from("/etc/xdg/autostart");
-
-    // A user override with only `Hidden=true` disables a system entry.
     let mut masked: HashSet<String> = HashSet::new();
-    if let Some(dir) = &user_autostart {
+    if let Some(dir) = user_autostart {
         if let Ok(reader) = std::fs::read_dir(dir) {
             for path in reader.flatten().map(|e| e.path()) {
                 if path.extension().and_then(|v| v.to_str()) != Some("desktop") {
@@ -142,17 +141,33 @@ pub fn list_startup_entries() -> Vec<StartupEntry> {
         }
     }
 
-    push_desktop_entries(&system_autostart, "xdg-sys", &HashSet::new(), &mut entries);
-    // System entries masked by the user are reported as disabled; drop the
-    // mask file itself from the list so it does not appear twice.
+    push_desktop_entries(system_autostart, "xdg-sys", &HashSet::new(), &mut entries);
+    // System entries masked by the user are reported as disabled while keeping
+    // their system id and source, so enabling removes the mask again.
+    for entry in &mut entries {
+        if let Some(file) = entry.id.strip_prefix("xdg-sys:") {
+            if masked.contains(file) {
+                entry.enabled = false;
+            }
+        }
+    }
+    // Skip the mask file itself in the user scan so it does not appear twice.
     push_desktop_entries(
-        user_autostart
-            .as_deref()
-            .unwrap_or(Path::new("/nonexistent")),
+        user_autostart.unwrap_or(Path::new("/nonexistent")),
         "xdg-user",
         &masked,
         &mut entries,
     );
+    entries
+}
+
+/// Collect every startup entry visible to the current user: XDG autostart
+/// entries (user and system) and enabled systemd user services.
+pub fn list_startup_entries() -> Vec<StartupEntry> {
+    let home = home_dir();
+    let user_autostart = home.as_ref().map(|h| h.join(".config/autostart"));
+    let system_autostart = PathBuf::from("/etc/xdg/autostart");
+    let mut entries = collect_autostart_entries(&system_autostart, user_autostart.as_deref());
 
     if let Some(home) = &home {
         let unit_dir = home.join(".config/systemd/user");
@@ -271,32 +286,45 @@ fn set_desktop_autostart_enabled(text: &str, enable: bool) -> String {
 
 const MASK_HEADER: &str = "# Created by Yata Guard to keep this system autostart entry off.\n";
 
+fn user_autostart_path(home: &Path, file: &str) -> Result<PathBuf, String> {
+    if file.is_empty() || file.contains('/') || file.contains("..") {
+        return Err("Invalid user autostart entry name.".to_string());
+    }
+    Ok(home.join(".config/autostart").join(file))
+}
+
+fn set_user_autostart_enabled(home: &Path, file: &str, enable: bool) -> Result<String, String> {
+    let verb = if enable { "Enabled" } else { "Disabled" };
+    let path = user_autostart_path(home, file)?;
+    if !path.exists() {
+        return Err(format!("{} no longer exists.", path.display()));
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let updated = set_desktop_autostart_enabled(&text, enable);
+    if updated == text {
+        return Ok(format!(
+            "{} is already {} for login.",
+            path.display(),
+            if enable { "enabled" } else { "disabled" }
+        ));
+    }
+    util::write_atomic(&path, &updated)
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    Ok(format!(
+        "{} {} for login.",
+        path.display(),
+        verb.to_lowercase()
+    ))
+}
+
 /// Apply an enable/disable toggle for one startup entry. Only user-writable
 /// locations are touched; returns a human-readable result message.
 pub fn set_startup_enabled(id: &str, enable: bool) -> Result<String, String> {
     let verb = if enable { "Enabled" } else { "Disabled" };
-    if let Some(path) = id.strip_prefix("xdg-user:") {
-        let path = PathBuf::from(path);
-        if !path.exists() {
-            return Err(format!("{} no longer exists.", path.display()));
-        }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-        let updated = set_desktop_autostart_enabled(&text, enable);
-        if updated == text {
-            return Ok(format!(
-                "{} is already {} for login.",
-                path.display(),
-                if enable { "enabled" } else { "disabled" }
-            ));
-        }
-        util::write_atomic(&path, &updated)
-            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-        return Ok(format!(
-            "{} {} for login.",
-            path.display(),
-            verb.to_lowercase()
-        ));
+    if let Some(file) = id.strip_prefix("xdg-user:") {
+        let home = home_dir().ok_or("Home directory not found.")?;
+        return set_user_autostart_enabled(&home, file, enable);
     }
     if let Some(file) = id.strip_prefix("xdg-sys:") {
         if file.contains('/') || file.contains("..") {
@@ -399,7 +427,7 @@ mod tests {
     #[test]
     fn previews_describe_the_exact_change() {
         let entry = StartupEntry {
-            id: "xdg-user:/home/u/.config/autostart/sync.desktop".to_string(),
+            id: "xdg-user:sync.desktop".to_string(),
             name: "Sync".to_string(),
             source: "/home/u/.config/autostart/sync.desktop".to_string(),
             kind: "autostart".to_string(),
@@ -421,5 +449,70 @@ mod tests {
             impact: "medium".to_string(),
         };
         assert!(toggle_preview(&unit, false).contains("systemctl --user disable backup.service"));
+    }
+
+    fn temp_startup_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yata-startup-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn user_toggle_resolves_file_name_under_home() {
+        let home = temp_startup_dir("user-toggle");
+        let autostart = home.join(".config/autostart");
+        std::fs::create_dir_all(&autostart).unwrap();
+        let path = autostart.join("sync.desktop");
+        let original = "[Desktop Entry]\nType=Application\nName=Sync\nExec=/usr/bin/sync-app\n";
+        std::fs::write(&path, original).unwrap();
+
+        let disabled = set_user_autostart_enabled(&home, "sync.desktop", false).unwrap();
+        assert!(disabled.contains("disabled"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("X-GNOME-Autostart-enabled=false"));
+        assert!(!desktop_autostart_enabled(&text));
+
+        let enabled = set_user_autostart_enabled(&home, "sync.desktop", true).unwrap();
+        assert!(enabled.contains("enabled"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("X-GNOME-Autostart-enabled=true"));
+        assert!(desktop_autostart_enabled(&text));
+
+        assert!(set_user_autostart_enabled(&home, "../evil.desktop", false).is_err());
+        assert!(set_user_autostart_enabled(&home, "/tmp/evil.desktop", false).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn masked_system_entry_is_listed_once_as_disabled() {
+        let root = temp_startup_dir("masked");
+        let system = root.join("system");
+        let user = root.join("user");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        let system_file = system.join("atspi.desktop");
+        std::fs::write(
+            &system_file,
+            "[Desktop Entry]\nType=Application\nName=AT-SPI\nExec=/usr/bin/atspi\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user.join("atspi.desktop"),
+            "[Desktop Entry]\nType=Application\nName=AT-SPI\nHidden=true\n",
+        )
+        .unwrap();
+
+        let entries = collect_autostart_entries(&system, Some(&user));
+        let matching: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.id.contains("atspi.desktop"))
+            .collect();
+        assert_eq!(matching.len(), 1);
+        let entry = matching[0];
+        assert_eq!(entry.id, "xdg-sys:atspi.desktop");
+        assert_eq!(entry.source, system_file.display().to_string());
+        assert!(!entry.enabled);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
