@@ -107,10 +107,8 @@ fn parse_firefox_prefs(content: &str, details: &mut Vec<Detail>, tally: &mut Tal
     let mut master_password = false;
 
     for line in content.lines() {
-        if line.contains("network.trr.mode") {
-            if line.contains('2') || line.contains('3') {
-                trr_secure = true;
-            }
+        if line.contains("network.trr.mode") && (line.contains('2') || line.contains('3')) {
+            trr_secure = true;
         }
         if line.contains("privacy.trackingprotection.enabled") && line.contains("true") {
             tracking_protection = true;

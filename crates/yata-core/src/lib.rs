@@ -14,16 +14,23 @@
 pub mod activity;
 pub mod apps;
 pub mod checks;
+pub mod compliance;
 pub mod context;
 pub mod cve;
 pub mod daemon;
 pub mod engine;
+pub mod fim;
 pub mod model;
 pub mod quarantine;
+pub mod ransomware;
+pub mod realtime;
 pub mod remediate;
+pub mod service;
 pub mod startup;
 pub mod threat;
+pub mod updates_feed;
 pub mod util;
+pub mod web;
 
 pub use checks::all_checks;
 pub use context::{HostInfo, ScanContext};

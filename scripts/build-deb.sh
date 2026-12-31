@@ -124,7 +124,9 @@ for asset in \
     README.md \
     LICENSE \
     docs/CHECKS.md \
+    docs/REALTIME_SERVICE.md \
     packaging/yata-guard.desktop \
+    packaging/yata-guardd.service \
     packaging/copyright \
     packaging/postinst \
     packaging/postrm \
@@ -144,8 +146,10 @@ fi
 
 GUI_BIN="$ROOT/target/release/yata-guard"
 CLI_BIN="$ROOT/target/release/yata-cli"
+GUARDD_BIN="$ROOT/target/release/yata-guardd"
 [[ -f "$GUI_BIN" && -x "$GUI_BIN" ]] || die "GUI binary missing or not executable: target/release/yata-guard (run without --skip-build first)"
 [[ -f "$CLI_BIN" && -x "$CLI_BIN" ]] || die "CLI binary missing or not executable: target/release/yata-cli (run without --skip-build first)"
+[[ -f "$GUARDD_BIN" && -x "$GUARDD_BIN" ]] || die "guardd binary missing or not executable: target/release/yata-guardd (run without --skip-build first)"
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/yata-guard-deb.XXXXXX")"
 cleanup() {
@@ -159,6 +163,7 @@ echo "==> Staging package tree"
 install -d -m 0755 \
     "$STAGE/DEBIAN" \
     "$STAGE/usr/bin" \
+    "$STAGE/usr/lib/systemd/system" \
     "$STAGE/usr/share/applications" \
     "$STAGE/usr/share/icons/hicolor/256x256/apps" \
     "$STAGE/usr/share/icons/hicolor/512x512/apps" \
@@ -166,9 +171,12 @@ install -d -m 0755 \
 
 install -m 0755 "$GUI_BIN" "$STAGE/usr/bin/yata-guard"
 install -m 0755 "$CLI_BIN" "$STAGE/usr/bin/yata-cli"
+install -m 0755 "$GUARDD_BIN" "$STAGE/usr/bin/yata-guardd"
 
 install -m 0644 "$ROOT/packaging/yata-guard.desktop" \
     "$STAGE/usr/share/applications/yata-guard.desktop"
+install -m 0644 "$ROOT/packaging/yata-guardd.service" \
+    "$STAGE/usr/lib/systemd/system/yata-guardd.service"
 install -m 0644 "$ROOT/packaging/icons/yata-guard-256.png" \
     "$STAGE/usr/share/icons/hicolor/256x256/apps/yata-guard.png"
 install -m 0644 "$ROOT/packaging/icons/yata-guard-512.png" \
@@ -177,6 +185,7 @@ install -m 0644 "$ROOT/packaging/icons/yata-guard-512.png" \
 install -m 0644 "$ROOT/README.md" "$STAGE/usr/share/doc/$PACKAGE/README.md"
 install -m 0644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/$PACKAGE/LICENSE"
 install -m 0644 "$ROOT/docs/CHECKS.md" "$STAGE/usr/share/doc/$PACKAGE/CHECKS.md"
+install -m 0644 "$ROOT/docs/REALTIME_SERVICE.md" "$STAGE/usr/share/doc/$PACKAGE/REALTIME_SERVICE.md"
 install -m 0644 "$ROOT/packaging/copyright" "$STAGE/usr/share/doc/$PACKAGE/copyright"
 
 CHANGELOG_DATE="$(LC_ALL=C date -R)"
@@ -211,7 +220,8 @@ Description: Linux security checks, diagnostics and fixes
  fixes require explicit confirmation and administrator authentication.
  .
  This package provides the yata-guard desktop application, the yata-cli
- terminal front end, a desktop entry, application icons and documentation.
+ terminal front end, the optional yata-guardd real-time protection service
+ (not enabled by default), a desktop entry, application icons and documentation.
 EOF
 chmod 0644 "$STAGE/DEBIAN/control"
 
@@ -222,7 +232,7 @@ install -m 0755 "$ROOT/packaging/postrm" "$STAGE/DEBIAN/postrm"
 # scripts are explicitly 0755.
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
-chmod 0755 "$STAGE/usr/bin/yata-guard" "$STAGE/usr/bin/yata-cli"
+chmod 0755 "$STAGE/usr/bin/yata-guard" "$STAGE/usr/bin/yata-cli" "$STAGE/usr/bin/yata-guardd"
 chmod 0755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/postrm"
 
 # md5sums lists every packaged file (not DEBIAN control files).

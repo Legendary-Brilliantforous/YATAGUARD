@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/yata-core", "crates/yata-cli", "crates/yata-gui"]
+members = ["crates/yata-core", "crates/yata-cli", "crates/yata-gui", "crates/yata-guardd"]
 resolver = "2"
 
 [workspace.package]
@@ -17,6 +17,8 @@ flate2 = "1"
 slint = "1.19"
 slint-build = "1.19"
 clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+ring = "0.17"
 
 [profile.release]
 opt-level = "z"

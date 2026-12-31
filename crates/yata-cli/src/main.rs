@@ -1,5 +1,8 @@
 //! Yata Guard command-line scanner. Scans are read-only; `fix` and `disable`
-//! apply system changes only when explicitly requested.
+//! apply system changes only when explicitly requested. `protection` commands
+//! talk to the privileged `yata-guardd` real-time protection service over its
+//! local Unix socket; read-only queries work as a normal user and mutations are
+//! re-executed with administrator rights.
 
 use clap::{Args, Parser, Subcommand};
 use std::fmt::Write as _;
@@ -10,6 +13,7 @@ use std::time::Duration;
 use yata_core::checks::Check;
 use yata_core::context::ActivityUpdate;
 use yata_core::model::{Category, Grade, ScanReport, Status};
+use yata_core::service::{socket_request, Decision, ServicePaths, ServiceRequest, ServiceResponse};
 use yata_core::util;
 use yata_core::{all_checks, run_scan, ScanContext};
 
@@ -17,7 +21,7 @@ use yata_core::{all_checks, run_scan, ScanContext};
 #[command(
     name = "yata-cli",
     version,
-    about = "Yata Guard - Linux security checks, diagnostics and remediation"
+    about = "Yata Guard - Linux security checks, diagnostics, remediation and real-time protection"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -49,8 +53,48 @@ enum Command {
     Update,
     /// Run the active background daemon monitor
     Daemon(DaemonArgs),
+    /// Control the privileged real-time protection service (yata-guardd)
+    Protection {
+        #[command(subcommand)]
+        action: ProtectionAction,
+    },
     /// Restore a quarantined item (rollback)
     Restore { id: String },
+}
+
+#[derive(Subcommand)]
+enum ProtectionAction {
+    /// Show real-time protection service status
+    Status,
+    /// Show recent protection events
+    Events {
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+    },
+    /// Show pending allow/block decisions
+    Pending,
+    /// Add a path to the allow list
+    Allow { path: String },
+    /// Add a path to the block list
+    Block { path: String },
+    /// Remove a path from the block list
+    Unblock { path: String },
+    /// Remove a path from the allow list
+    RemoveAllow { path: String },
+    /// Answer a pending prompt (allow-once, allow-persistent, block, defer)
+    Respond {
+        id: String,
+        #[arg(value_parser = ["allow-once", "allow-persistent", "block", "defer"])]
+        decision: String,
+    },
+    /// Undo a recent automatically or manually blocked execution
+    Undo { id: String },
+    /// Pause real-time protection enforcement
+    Pause,
+    /// Resume real-time blocking
+    Resume,
+    /// Scan one file through the protection service
+    Scan { path: String },
 }
 
 #[derive(Args, Default)]
@@ -216,6 +260,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(exit_code_for(&outcome))
         }
         Command::Daemon(args) => run_daemon(args),
+        Command::Protection { action } => run_protection(action),
         Command::Restore { id } => {
             let store = yata_core::quarantine::default_store();
             store.ensure_dir().map_err(|e| e.to_string())?;
@@ -631,20 +676,312 @@ fn exit_code_for(outcome: &yata_core::remediate::FixOutcome) -> i32 {
 }
 
 fn reexec_root(subcommand: &str, id: Option<&str>) -> Result<i32, String> {
+    let mut args = vec![subcommand];
+    if let Some(id) = id {
+        args.push(id);
+    }
+    reexec_root_args(&args)
+}
+
+fn reexec_root_args(args: &[&str]) -> Result<i32, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let run = |program: &str| {
         let mut cmd = std::process::Command::new(program);
-        cmd.arg(&exe).arg(subcommand);
-        if let Some(id) = id {
-            cmd.arg(id);
+        cmd.arg(&exe);
+        for arg in args {
+            cmd.arg(arg);
         }
         cmd.status()
     };
+    let label = args.first().copied().unwrap_or("command");
     let status = run("pkexec")
         .or_else(|_| run("sudo"))
-        .map_err(|e| format!("Failed to invoke pkexec/sudo for {subcommand}: {e}"))?;
+        .map_err(|e| format!("Failed to invoke pkexec/sudo for {label}: {e}"))?;
     let code = status.code().unwrap_or(1);
     Ok(if status.success() { 0 } else { code.max(1) })
+}
+
+fn parse_protection_decision(raw: &str) -> Result<Decision, String> {
+    match raw {
+        "allow-once" => Ok(Decision::AllowOnce),
+        "allow-persistent" => Ok(Decision::AllowPersistent),
+        "block" => Ok(Decision::Block),
+        "defer" => Ok(Decision::Defer),
+        _ => Err(format!(
+            "unknown decision `{raw}`; choose allow-once, allow-persistent, block or defer"
+        )),
+    }
+}
+
+fn service_unavailable(paths: &ServicePaths, err: &str) -> i32 {
+    println!(
+        "Yata Guard service is not running (socket {})",
+        paths.socket_path().display()
+    );
+    eprintln!("  {err}");
+    1
+}
+
+fn send_protection_mutation(paths: &ServicePaths, req: ServiceRequest) -> Result<i32, String> {
+    match socket_request(paths, &req) {
+        Ok(resp) => {
+            if resp.ok {
+                println!("{}", resp.message);
+                Ok(0)
+            } else {
+                eprintln!("{}", resp.message);
+                Ok(1)
+            }
+        }
+        Err(err) => Err(format!(
+            "could not reach Yata Guard service at {}: {err}",
+            paths.socket_path().display()
+        )),
+    }
+}
+
+fn print_protection_status(resp: &ServiceResponse) {
+    if !resp.ok {
+        eprintln!("{}", resp.message);
+        return;
+    }
+    let Some(status) = &resp.status else {
+        println!("{}", resp.message);
+        return;
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "Yata Guard real-time protection");
+    let _ = writeln!(
+        out,
+        "  State: {} ({})",
+        if status.paused { "paused" } else { "running" },
+        if status.healthy {
+            "healthy"
+        } else {
+            "unhealthy"
+        }
+    );
+    let _ = writeln!(out, "  Mode: {}", status.mode.as_str());
+    let _ = writeln!(
+        out,
+        "  PID: {}  Version: {}  Started: {}",
+        status.pid, status.version, status.started_at
+    );
+    let roots = if status.watched_roots.is_empty() {
+        "(none)".to_string()
+    } else {
+        status.watched_roots.join(", ")
+    };
+    let _ = writeln!(out, "  Watched roots: {roots}");
+    let _ = writeln!(
+        out,
+        "  Events: {}  Blocked: {}  Prompted: {}  Pending: {}",
+        status.events_total, status.blocked_total, status.prompted_total, status.pending_count
+    );
+    if !status.last_event_at.is_empty() {
+        let _ = writeln!(out, "  Last event: {}", status.last_event_at);
+    }
+    if !status.message.is_empty() {
+        let _ = writeln!(out, "  Message: {}", status.message);
+    }
+    write_stdout(&out);
+}
+
+fn write_event_line(out: &mut String, event: &yata_core::service::ServiceEvent) {
+    let path = if event.path.is_empty() {
+        "-"
+    } else {
+        &event.path
+    };
+    let _ = write!(
+        out,
+        "{} {} {} pid={} path={} decision={}{}",
+        event.timestamp,
+        event.id,
+        event.kind,
+        event.pid,
+        path,
+        event.decision,
+        if event.undoable { " (undoable)" } else { "" }
+    );
+    if !event.threat_class.is_empty() || !event.rule.is_empty() {
+        let _ = write!(
+            out,
+            " threat={} rule={}",
+            if event.threat_class.is_empty() {
+                "-"
+            } else {
+                &event.threat_class
+            },
+            if event.rule.is_empty() {
+                "-"
+            } else {
+                &event.rule
+            }
+        );
+    }
+    if !event.note.is_empty() {
+        let _ = write!(out, " note={}", event.note);
+    }
+    out.push('\n');
+}
+
+fn print_protection_scan(resp: &ServiceResponse) {
+    if !resp.ok {
+        eprintln!("{}", resp.message);
+        return;
+    }
+    let Some(scan) = &resp.scan else {
+        println!("{}", resp.message);
+        return;
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "Verdict: {}", scan.verdict.as_str());
+    if scan.hits.is_empty() {
+        let _ = writeln!(out, "No threats detected.");
+    } else {
+        for hit in &scan.hits {
+            let _ = writeln!(
+                out,
+                "  [{}] {} {}: {}",
+                hit.severity.label().to_ascii_lowercase(),
+                hit.rule,
+                hit.class.label(),
+                hit.note
+            );
+        }
+    }
+    write_stdout(&out);
+}
+
+fn run_protection(action: ProtectionAction) -> Result<i32, String> {
+    let paths = ServicePaths::default_paths();
+    match action {
+        ProtectionAction::Status => match socket_request(&paths, &ServiceRequest::Status) {
+            Ok(resp) => {
+                print_protection_status(&resp);
+                Ok(if resp.ok { 0 } else { 1 })
+            }
+            Err(err) => Ok(service_unavailable(&paths, &err)),
+        },
+        ProtectionAction::Events { limit } => {
+            match socket_request(&paths, &ServiceRequest::Events { limit }) {
+                Ok(resp) => {
+                    if !resp.ok {
+                        eprintln!("{}", resp.message);
+                        return Ok(1);
+                    }
+                    let mut out = String::new();
+                    if resp.events.is_empty() {
+                        out.push_str("No protection events recorded.\n");
+                    } else {
+                        for event in &resp.events {
+                            write_event_line(&mut out, event);
+                        }
+                    }
+                    write_stdout(&out);
+                    Ok(0)
+                }
+                Err(err) => Ok(service_unavailable(&paths, &err)),
+            }
+        }
+        ProtectionAction::Pending => match socket_request(&paths, &ServiceRequest::Pending) {
+            Ok(resp) => {
+                if !resp.ok {
+                    eprintln!("{}", resp.message);
+                    return Ok(1);
+                }
+                let mut out = String::new();
+                if resp.pending.is_empty() {
+                    out.push_str("No pending decisions.\n");
+                } else {
+                    for pending in &resp.pending {
+                        let _ = writeln!(
+                            out,
+                            "{} {} path={} pid={} threat={} rule={} severity={} expires_in={}ms",
+                            pending.created_at,
+                            pending.id,
+                            pending.path,
+                            pending.pid,
+                            if pending.threat_class.is_empty() {
+                                "-"
+                            } else {
+                                &pending.threat_class
+                            },
+                            if pending.rule.is_empty() {
+                                "-"
+                            } else {
+                                &pending.rule
+                            },
+                            pending.severity,
+                            pending.expires_in_ms
+                        );
+                    }
+                }
+                write_stdout(&out);
+                Ok(0)
+            }
+            Err(err) => Ok(service_unavailable(&paths, &err)),
+        },
+        ProtectionAction::Scan { path } => {
+            match socket_request(&paths, &ServiceRequest::ScanPath { path }) {
+                Ok(resp) => {
+                    print_protection_scan(&resp);
+                    Ok(if resp.ok { 0 } else { 1 })
+                }
+                Err(err) => Ok(service_unavailable(&paths, &err)),
+            }
+        }
+        ProtectionAction::Allow { path } => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "allow", &path]);
+            }
+            send_protection_mutation(&paths, ServiceRequest::AllowPath { path })
+        }
+        ProtectionAction::Block { path } => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "block", &path]);
+            }
+            send_protection_mutation(&paths, ServiceRequest::BlockPath { path })
+        }
+        ProtectionAction::Unblock { path } => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "unblock", &path]);
+            }
+            send_protection_mutation(&paths, ServiceRequest::UnblockPath { path })
+        }
+        ProtectionAction::RemoveAllow { path } => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "remove-allow", &path]);
+            }
+            send_protection_mutation(&paths, ServiceRequest::RemoveAllow { path })
+        }
+        ProtectionAction::Respond { id, decision } => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "respond", &id, &decision]);
+            }
+            let decision = parse_protection_decision(&decision)?;
+            send_protection_mutation(&paths, ServiceRequest::Respond { id, decision })
+        }
+        ProtectionAction::Undo { id } => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "undo", &id]);
+            }
+            send_protection_mutation(&paths, ServiceRequest::Undo { id })
+        }
+        ProtectionAction::Pause => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "pause"]);
+            }
+            send_protection_mutation(&paths, ServiceRequest::Pause)
+        }
+        ProtectionAction::Resume => {
+            if !util::is_root() {
+                return reexec_root_args(&["protection", "resume"]);
+            }
+            send_protection_mutation(&paths, ServiceRequest::Resume)
+        }
+    }
 }
 
 fn run_daemon(args: DaemonArgs) -> Result<i32, String> {

@@ -16,6 +16,7 @@ pub mod signatures;
 
 use crate::context::ScanContext;
 use crate::model::{Severity, Status};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -25,7 +26,8 @@ use std::time::Instant;
 use walkdir::WalkDir;
 
 /// Broad malware classification shown in finding details.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThreatClass {
     Worm,
     Virus,
@@ -113,7 +115,7 @@ pub fn merge_hit(hits: &mut Vec<ContentHit>, hit: ContentHit) {
 }
 
 /// A file-level finding with the path that produced it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreatHit {
     pub path: String,
     pub class: ThreatClass,
@@ -586,6 +588,44 @@ fn scan_root(
         }
     }
     false
+}
+
+/// Scan one regular file for real-time protection (exec/open and process checks).
+///
+/// Reads at most 16 MiB, skips empty, oversized and non-regular files, and runs
+/// the same deep content engine and path/name heuristics as the malware scan,
+/// with binary rules enabled and only the built-in signature set. Paths that
+/// cannot be read are treated as clean by returning no hits.
+pub fn scan_file_for_protection(path: &Path) -> Vec<ThreatHit> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    if !meta.is_file() {
+        return Vec::new();
+    }
+    let size = meta.len();
+    if size == 0 || size > 16 * 1024 * 1024 {
+        return Vec::new();
+    }
+    let Some(bytes) = read_capped_bytes(path, 16 * 1024 * 1024) else {
+        return Vec::new();
+    };
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let path_str = path.to_string_lossy().into_owned();
+    let custom = signatures::load_custom_signatures(&[]);
+    let mut hits = Vec::new();
+    analyze::analyze_bytes(&path_str, &bytes, true, true, &custom, &mut hits);
+    hits.into_iter()
+        .map(|hit| ThreatHit {
+            path: path_str.clone(),
+            class: hit.class,
+            severity: hit.severity,
+            rule: hit.rule,
+            note: hit.note,
+        })
+        .collect()
 }
 
 /// Legacy concise helper used by any embedder that only needs the class count.

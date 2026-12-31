@@ -12,3 +12,5 @@ serde_json.workspace = true
 rustix.workspace = true
 walkdir.workspace = true
 flate2.workspace = true
+libc.workspace = true
+ring.workspace = true

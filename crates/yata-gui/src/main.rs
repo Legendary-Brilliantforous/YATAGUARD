@@ -1160,7 +1160,7 @@ fn filter_cve_findings(
         .collect()
 }
 
-fn sort_cve_findings(findings: &mut Vec<yata_core::cve::CveFinding>, group: &str) {
+fn sort_cve_findings(findings: &mut [yata_core::cve::CveFinding], group: &str) {
     match group.trim() {
         "package" => findings.sort_by(|a, b| {
             a.package
@@ -1209,7 +1209,7 @@ fn cve_group_summary(findings: &[yata_core::cve::CveFinding], group: &str) -> St
             let cutoff30 = cve_cutoff_date(30);
             let cutoff90 = cve_cutoff_date(90);
             let cutoff365 = cve_cutoff_date(365);
-            let mut counts = vec![0usize, 0, 0, 0, 0];
+            let mut counts = [0usize, 0, 0, 0, 0];
             for f in findings {
                 let d = cve_date_part(f);
                 if d.is_empty() {

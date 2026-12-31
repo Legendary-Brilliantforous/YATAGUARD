@@ -1,0 +1,18 @@
+[package]
+name = "yata-guardd"
+description = "Privileged real-time protection service for Yata Guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yata-guardd"
+path = "src/main.rs"
+
+[dependencies]
+yata-core = { path = "../yata-core" }
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+clap.workspace = true

@@ -1,0 +1,12 @@
+[Unit]
+Description=Yata Guard real-time protection service
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/yata-guardd --foreground
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
