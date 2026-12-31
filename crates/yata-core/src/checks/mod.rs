@@ -4,6 +4,7 @@ use crate::context::ScanContext;
 use crate::model::{CheckMeta, CheckOutcome};
 
 pub mod access;
+pub mod browser;
 pub mod devices;
 pub mod diagnostics;
 pub mod exposure;
@@ -102,9 +103,11 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         // Malware
         Box::new(malware::HiddenExecutables),
         Box::new(malware::MalwareProcesses),
+        Box::new(malware::TrojanSpywareAnomalies),
         Box::new(malware::RansomwareIndicators),
         Box::new(malware::BloatwareTelemetry),
         Box::new(malware::DeepThreatScan),
+        Box::new(browser::BrowserProtection),
         // Exposure
         Box::new(exposure::AttackSurface),
         Box::new(exposure::PolkitRules),
