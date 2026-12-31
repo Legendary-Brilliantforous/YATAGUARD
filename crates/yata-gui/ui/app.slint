@@ -1330,6 +1330,7 @@ export component AppWindow inherits Window {
     in-out property <string> protection-scope-text: "Run a scan to evaluate these protection controls.";
     in-out property <bool> protection-confirm: false;
     in-out property <string> pending-protection-id: "";
+    in-out property <bool> pending-protection-enable: false;
     in-out property <string> pending-protection-title: "";
     in-out property <string> pending-protection-body: "";
 
@@ -1480,6 +1481,8 @@ export component AppWindow inherits Window {
     callback show-check-by-id(string);
     callback request-fix-review(string);
     callback request-fix(string);
+    callback request-protection-toggle-review(string, bool);
+    callback request-disable(string);
     callback request-update-review();
     callback request-update();
     callback request-startup-toggle-review(string, bool);
@@ -2765,18 +2768,24 @@ export component AppWindow inherits Window {
                                                 alignment: center;
                                                 HorizontalLayout {
                                                     spacing: 6px;
-                                                    ToggleSwitch {
+                                                    if item.control-note == "" : ToggleSwitch {
                                                         checked: item.enabled;
-                                                        usable: !item.locked && !root.scanning && !root.action-busy;
+                                                        usable: !root.scanning && !root.action-busy;
                                                         accessible-name: item.title;
                                                         toggled => {
-                                                            if (!item.locked && !root.scanning && !root.action-busy && !item.enabled) {
-                                                                root.pending-protection-id = item.id;
-                                                                root.pending-protection-title = "Apply " + item.title + "?";
-                                                                root.pending-protection-body = item.description + " Effect: " + item.impact + " This change writes a system configuration file and requires administrator authentication. Yata Guard runs the verified remediation and rescans afterwards. Nothing changes if authentication is cancelled.";
-                                                                root.protection-confirm = true;
+                                                            if (!root.scanning && !root.action-busy) {
+                                                                root.request-protection-toggle-review(item.id, !item.enabled);
                                                             }
                                                         }
+                                                    }
+                                                    if item.control-note != "" : Text {
+                                                        text: item.control-note;
+                                                        color: Theme.mute;
+                                                        font-family: "Inter";
+                                                        font-size: 8.5px;
+                                                        font-weight: 700;
+                                                        letter-spacing: 0.4px;
+                                                        vertical-alignment: center;
                                                     }
                                                     Text { text: item.enabled ? "ON" : "OFF"; color: item.enabled ? Theme.accent : Theme.mute; font-family: "Inter"; font-size: 9px; font-weight: 700; width: 22px; vertical-alignment: center; }
                                                 }
@@ -5672,11 +5681,15 @@ export component AppWindow inherits Window {
         height: 100%;
         title: root.pending-protection-title;
         body: root.pending-protection-body;
-        confirm-label: "Authenticate & apply";
+        confirm-label: root.pending-protection-enable ? "Enable protection" : "Disable protection";
         cancel-label: "Cancel";
         confirm => {
             root.protection-confirm = false;
-            root.request-fix(root.pending-protection-id);
+            if (root.pending-protection-enable) {
+                root.request-fix(root.pending-protection-id);
+            } else {
+                root.request-disable(root.pending-protection-id);
+            }
         }
         cancel => { root.protection-confirm = false; }
     }

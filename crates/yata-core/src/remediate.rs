@@ -130,6 +130,7 @@ fn at_least_mmap_min(v: i64) -> bool {
 struct SysctlSpec {
     key: &'static str,
     desired: &'static str,
+    relaxed: &'static str,
     good: fn(i64) -> bool,
     requirement: &'static str,
 }
@@ -138,12 +139,14 @@ const EXP_1001_SPECS: &[SysctlSpec] = &[
     SysctlSpec {
         key: "vm.unprivileged_userfaultfd",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "kernel.io_uring_disabled",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1 or 2",
     },
@@ -153,54 +156,63 @@ const SYS_101_SPECS: &[SysctlSpec] = &[
     SysctlSpec {
         key: "kernel.randomize_va_space",
         desired: "2",
+        relaxed: "0",
         good: is_two,
         requirement: "2",
     },
     SysctlSpec {
         key: "kernel.kptr_restrict",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1 or 2",
     },
     SysctlSpec {
         key: "kernel.dmesg_restrict",
         desired: "1",
+        relaxed: "0",
         good: is_one,
         requirement: "1",
     },
     SysctlSpec {
         key: "kernel.yama.ptrace_scope",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1 or higher",
     },
     SysctlSpec {
         key: "fs.suid_dumpable",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "vm.mmap_min_addr",
         desired: "65536",
+        relaxed: "0",
         good: at_least_mmap_min,
         requirement: "65536 or higher",
     },
     SysctlSpec {
         key: "kernel.unprivileged_bpf_disabled",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1 or 2",
     },
     SysctlSpec {
         key: "kernel.perf_event_paranoid",
         desired: "2",
+        relaxed: "1",
         good: at_least_two,
         requirement: "2 or higher",
     },
     SysctlSpec {
         key: "dev.tty.ldisc_autoload",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
@@ -210,60 +222,70 @@ const SYS_102_SPECS: &[SysctlSpec] = &[
     SysctlSpec {
         key: "net.ipv4.conf.all.rp_filter",
         desired: "1",
+        relaxed: "0",
         good: is_one,
         requirement: "1",
     },
     SysctlSpec {
         key: "net.ipv4.tcp_syncookies",
         desired: "1",
+        relaxed: "0",
         good: is_one,
         requirement: "1",
     },
     SysctlSpec {
         key: "net.ipv4.conf.all.accept_redirects",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "net.ipv6.conf.all.accept_redirects",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "net.ipv4.conf.all.secure_redirects",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "net.ipv4.conf.all.accept_source_route",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "net.ipv6.conf.all.accept_source_route",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "net.ipv4.conf.all.send_redirects",
         desired: "0",
+        relaxed: "1",
         good: is_zero,
         requirement: "0",
     },
     SysctlSpec {
         key: "net.ipv4.icmp_echo_ignore_broadcasts",
         desired: "1",
+        relaxed: "0",
         good: is_one,
         requirement: "1",
     },
     SysctlSpec {
         key: "net.ipv4.conf.all.log_martians",
         desired: "1",
+        relaxed: "0",
         good: is_one,
         requirement: "1",
     },
@@ -273,24 +295,28 @@ const SYS_103_SPECS: &[SysctlSpec] = &[
     SysctlSpec {
         key: "fs.protected_symlinks",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1",
     },
     SysctlSpec {
         key: "fs.protected_hardlinks",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1",
     },
     SysctlSpec {
         key: "fs.protected_fifos",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1 or 2",
     },
     SysctlSpec {
         key: "fs.protected_regular",
         desired: "1",
+        relaxed: "0",
         good: at_least_one,
         requirement: "1 or 2",
     },
@@ -313,6 +339,7 @@ fn exp_1001_specs() -> Vec<&'static SysctlSpec> {
 static EXP_APPARMOR_SPEC: SysctlSpec = SysctlSpec {
     key: "kernel.apparmor_restrict_unprivileged_userns",
     desired: "1",
+    relaxed: "0",
     good: at_least_one,
     requirement: "1",
 };
@@ -320,9 +347,20 @@ static EXP_APPARMOR_SPEC: SysctlSpec = SysctlSpec {
 static EXP_USERNS_CLONE_SPEC: SysctlSpec = SysctlSpec {
     key: "kernel.unprivileged_userns_clone",
     desired: "0",
+    relaxed: "1",
     good: is_zero,
     requirement: "0",
 };
+
+fn sysctl_specs_for(id: &str) -> Option<Vec<&'static SysctlSpec>> {
+    match id.to_ascii_uppercase().as_str() {
+        "EXP-1001" => Some(exp_1001_specs()),
+        "SYS-101" => Some(SYS_101_SPECS.iter().collect()),
+        "SYS-102" => Some(SYS_102_SPECS.iter().collect()),
+        "SYS-103" => Some(SYS_103_SPECS.iter().collect()),
+        _ => None,
+    }
+}
 
 /// True when this check has a real automated fix available on this machine.
 pub fn fix_supported(id: &str) -> bool {
@@ -339,6 +377,16 @@ pub fn fix_supported(id: &str) -> bool {
                 && util::have("timedatectl")
                 && ntp_service_active() != Some(true)
         }
+        _ => false,
+    }
+}
+
+/// True when this check has an automated way to disable or revert its
+/// protection on this machine.
+pub fn disable_supported(id: &str) -> bool {
+    match id.to_ascii_uppercase().as_str() {
+        "EXP-1001" | "SYS-101" | "SYS-102" | "SYS-103" => true,
+        "UPD-301" => Path::new("/usr/bin/unattended-upgrade").exists(),
         _ => false,
     }
 }
@@ -456,6 +504,72 @@ pub fn fix_preview(id: &str) -> Option<FixPreview> {
     }
 }
 
+/// Build a preview for disabling or reverting a supported protection control,
+/// or `None` when no automated disable is available for the check.
+pub fn disable_preview(id: &str) -> Option<FixPreview> {
+    let upper = id.to_ascii_uppercase();
+    if !disable_supported(&upper) {
+        return None;
+    }
+    if let Some(specs) = sysctl_specs_for(&upper) {
+        let (label, summary) = match upper.as_str() {
+            "EXP-1001" => (
+                "Disable attack-surface protection",
+                "Writes deliberately permissive sysctl values to /etc/sysctl.d/99-yata-hardening.conf, relaxing unprivileged user namespace, userfaultfd and io_uring restrictions. Protection coverage is reduced and sandbox isolation is weaker.",
+            ),
+            "SYS-101" => (
+                "Disable kernel hardening",
+                "Writes weaker sysctl values to /etc/sysctl.d/99-yata-hardening.conf, reducing address-space, kernel pointer, dmesg, ptrace, BPF, perf, mmap and tty protections. Protection coverage is reduced.",
+            ),
+            "SYS-102" => (
+                "Disable network hardening",
+                "Writes permissive sysctl values to /etc/sysctl.d/99-yata-hardening.conf, relaxing reverse-path filtering, SYN cookies, martian logging and redirect/source-route protections. Protection coverage is reduced.",
+            ),
+            _ => (
+                "Disable filesystem hardening",
+                "Writes weaker sysctl values to /etc/sysctl.d/99-yata-hardening.conf, relaxing symlink, hardlink, FIFO and regular-file link protections. Protection coverage is reduced.",
+            ),
+        };
+        let mut changes = Vec::new();
+        for spec in &specs {
+            if util::sysctl_int(spec.key).is_some() {
+                changes.push(format!(
+                    "{} = {} (relaxes requirement {})",
+                    spec.key, spec.relaxed, spec.requirement
+                ));
+            }
+        }
+        if changes.is_empty() {
+            changes.push(
+                "No adjustable sysctl settings were detected; available settings will be verified."
+                    .into(),
+            );
+        }
+        changes.push(format!("File: {SYSCTL_FILE} (other entries preserved)"));
+        changes.push("Command: sysctl --system".into());
+        return Some(FixPreview {
+            label: label.into(),
+            summary: summary.into(),
+            changes,
+            admin: true,
+            undo: format!(
+                "Re-enable the control to restore hardening, or remove the relaxed Yata lines from {SYSCTL_FILE} and run `sudo sysctl --system`."
+            ),
+        });
+    }
+    Some(FixPreview {
+        label: "Disable automatic security updates".into(),
+        summary: "Turns off APT's periodic package-list refresh and unattended security upgrades by writing disabled values to the APT periodic configuration. Protection coverage is reduced and updates must be applied manually.".into(),
+        changes: vec![
+            "Edit /etc/apt/apt.conf.d/20auto-upgrades: set APT::Periodic::Unattended-Upgrade \"0\"".into(),
+            "Edit /etc/apt/apt.conf.d/20auto-upgrades: set APT::Periodic::Update-Package-Lists \"0\"".into(),
+            "Other APT periodic settings are preserved".into(),
+        ],
+        admin: true,
+        undo: "Re-enable the control to restore automatic security updates, or set both keys back to \"1\" in /etc/apt/apt.conf.d/20auto-upgrades.".into(),
+    })
+}
+
 /// Apply remediation for a specific check ID, returning a preview-able
 /// detailed outcome. Never called from a scan.
 pub fn remediate_detailed(id: &str) -> FixOutcome {
@@ -488,6 +602,36 @@ pub fn remediate_detailed(id: &str) -> FixOutcome {
         "UPD-306" => fix_upd_306(),
         other => FixOutcome::failed(format!(
             "Automated remediation is not supported for check {other}. Follow the manual remediation guide in the findings detail view."
+        )),
+    }
+}
+
+/// Disable or revert a protection control, returning a detailed outcome.
+/// Requires administrator privileges and is never called from a scan.
+pub fn disable_detailed(id: &str) -> FixOutcome {
+    if let Some(err) = require_root() {
+        return err;
+    }
+    match id.to_ascii_uppercase().as_str() {
+        "EXP-1001" => disable_sysctl_group("Attack-surface", "EXP-1001", &exp_1001_specs()),
+        "SYS-101" => disable_sysctl_group(
+            "Kernel hardening",
+            "SYS-101",
+            &SYS_101_SPECS.iter().collect::<Vec<_>>(),
+        ),
+        "SYS-102" => disable_sysctl_group(
+            "Network hardening",
+            "SYS-102",
+            &SYS_102_SPECS.iter().collect::<Vec<_>>(),
+        ),
+        "SYS-103" => disable_sysctl_group(
+            "Filesystem hardening",
+            "SYS-103",
+            &SYS_103_SPECS.iter().collect::<Vec<_>>(),
+        ),
+        "UPD-301" => disable_upd_301(),
+        other => FixOutcome::failed(format!(
+            "Automated disable is not supported for check {other}. Follow the manual remediation guide in the findings detail view."
         )),
     }
 }
@@ -685,6 +829,119 @@ fn fix_sysctl_group(
     }
 }
 
+fn disable_sysctl_group(label: &str, id: &str, specs: &[&SysctlSpec]) -> FixOutcome {
+    let mut wanted = Vec::new();
+    let mut unavailable = Vec::new();
+    for spec in specs {
+        match util::sysctl_int(spec.key) {
+            Some(_) => wanted.push(format!("{} = {}", spec.key, spec.relaxed)),
+            None => unavailable.push(spec.key),
+        }
+    }
+    if wanted.is_empty() {
+        return FixOutcome::failed(format!(
+            "{label}: none of the managed sysctl settings are available on this kernel, so there is nothing to relax."
+        ));
+    }
+
+    let path = Path::new(SYSCTL_FILE);
+    let existing = util::read_text(path).unwrap_or_default();
+    let wanted_refs: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let (content, added) = if existing.is_empty() {
+        let mut fresh = format!("# Yata Guard protection settings ({id})\n");
+        for line in &wanted {
+            fresh.push_str(line);
+            fresh.push('\n');
+        }
+        (fresh, wanted.clone())
+    } else {
+        merge_lines(&existing, &wanted_refs)
+    };
+
+    if !added.is_empty() {
+        if let Err(e) = util::write_atomic(path, &content) {
+            return FixOutcome::failed(format!(
+                "Failed to write protection config to {}: {e}",
+                path.display()
+            ));
+        }
+    }
+    let _ = util::run_ok("sysctl", &["--system"], Duration::from_secs(30));
+    // `sysctl --system` may fail on an unrelated key or in a container; make
+    // sure each changed key is applied directly as a fallback.
+    for line in &added {
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            let value = value.trim();
+            let relaxed = specs
+                .iter()
+                .find(|s| s.key == key)
+                .and_then(|s| util::sysctl_int(key).map(|current| !(s.good)(current)))
+                .unwrap_or(false);
+            if !relaxed {
+                let assignment = format!("{key}={value}");
+                let _ = util::run_ok("sysctl", &["-w", &assignment], Duration::from_secs(10));
+            }
+        }
+    }
+
+    let mut still_good = Vec::new();
+    let mut unverified = Vec::new();
+    for spec in specs {
+        if unavailable.contains(&spec.key) {
+            continue;
+        }
+        match util::sysctl_int(spec.key) {
+            Some(current) if (spec.good)(current) => still_good.push(format!(
+                "{}={} (still meets {})",
+                spec.key, current, spec.requirement
+            )),
+            Some(_) => {}
+            None => unverified.push(spec.key),
+        }
+    }
+    if !still_good.is_empty() || !unverified.is_empty() {
+        let mut parts = Vec::new();
+        if !still_good.is_empty() {
+            parts.push(format!("still hardened: {}", still_good.join(", ")));
+        }
+        if !unverified.is_empty() {
+            parts.push(format!("could not re-read: {}", unverified.join(", ")));
+        }
+        let prefix = if added.is_empty() {
+            "No configuration file change was needed, but"
+        } else {
+            "Wrote the relaxed configuration, but"
+        };
+        return FixOutcome::unverified(format!(
+            "{prefix} verification was incomplete ({}). Check other sysctl files or kernel restrictions.",
+            parts.join("; ")
+        ));
+    }
+
+    let unavailable_note = if unavailable.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Skipped unavailable kernel setting(s): {}.",
+            unavailable.join(", ")
+        )
+    };
+    let change_summary = if added.is_empty() {
+        "No sysctl change was needed; all available settings are already relaxed and verified."
+            .to_string()
+    } else {
+        format!(
+            "Relaxed and verified {} sysctl setting(s): {}.",
+            added.len(),
+            added.join(", ")
+        )
+    };
+    FixOutcome::fixed(format!(
+        "{label}: {change_summary}{unavailable_note} Protection coverage is reduced."
+    ))
+}
+
 /// Return the missing mount options if a mountpoint is present without
 /// nosuid and/or nodev. `None` means compliant or not a separate mount.
 fn mount_option_issue(mountpoint: &str) -> Option<String> {
@@ -811,6 +1068,58 @@ fn fix_upd_301() -> FixOutcome {
     FixOutcome::fixed(format!(
         "Enabled automatic security updates in /etc/apt/apt.conf.d/20auto-upgrades and verified the security origin in 50unattended-upgrades.{timer_note}"
     ))
+}
+
+fn disable_upd_301() -> FixOutcome {
+    if !Path::new("/usr/bin/unattended-upgrade").exists() {
+        return FixOutcome::failed(
+            "unattended-upgrades is not installed; there is no automatic update configuration to disable.",
+        );
+    }
+
+    const AUTO: &str = "/etc/apt/apt.conf.d/20auto-upgrades";
+    let wanted = [
+        "APT::Periodic::Update-Package-Lists \"0\";",
+        "APT::Periodic::Unattended-Upgrade \"0\";",
+    ];
+    let existing = util::read_text(AUTO).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    for wanted_line in wanted {
+        let key = wanted_line.split_whitespace().next().unwrap_or("");
+        let mut found = false;
+        for line in &mut lines {
+            if line.trim_start().starts_with(key) {
+                if line.trim() != wanted_line {
+                    *line = wanted_line.to_string();
+                }
+                found = true;
+            }
+        }
+        if !found {
+            lines.push(wanted_line.to_string());
+        }
+    }
+    let mut content = lines.join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    if let Err(e) = util::write_atomic(Path::new(AUTO), &content) {
+        return FixOutcome::failed(format!("Failed to write {AUTO}: {e}"));
+    }
+
+    let written = util::read_text(AUTO).unwrap_or_default();
+    let has_line = |wanted: &str| written.lines().any(|line| line.trim() == wanted);
+    if has_line("APT::Periodic::Update-Package-Lists \"0\";")
+        && has_line("APT::Periodic::Unattended-Upgrade \"0\";")
+    {
+        FixOutcome::fixed(
+            "Disabled automatic security updates in /etc/apt/apt.conf.d/20auto-upgrades and verified both periodic settings are off. Protection coverage is reduced; apply updates manually.",
+        )
+    } else {
+        FixOutcome::unverified(
+            "Wrote the disabled automatic update configuration, but could not verify it afterwards. Inspect /etc/apt/apt.conf.d/20auto-upgrades.",
+        )
+    }
 }
 
 fn ntp_service_active() -> Option<bool> {
@@ -1101,6 +1410,78 @@ mod tests {
         assert!(body.contains("Planned changes:"));
         assert!(body.contains("administrator authentication"));
         assert!(fix_preview("MAL-801").is_none());
+    }
+
+    #[test]
+    fn every_spec_relaxed_value_is_non_compliant() {
+        let specs = EXP_1001_SPECS
+            .iter()
+            .chain(SYS_101_SPECS.iter())
+            .chain(SYS_102_SPECS.iter())
+            .chain(SYS_103_SPECS.iter())
+            .chain(std::iter::once(&EXP_APPARMOR_SPEC))
+            .chain(std::iter::once(&EXP_USERNS_CLONE_SPEC));
+        for spec in specs {
+            let relaxed: i64 = spec
+                .relaxed
+                .parse()
+                .unwrap_or_else(|_| panic!("{} relaxed value must parse as i64", spec.key));
+            assert!(
+                !(spec.good)(relaxed),
+                "{} relaxed value {} must not satisfy good",
+                spec.key,
+                spec.relaxed
+            );
+            let desired: i64 = spec
+                .desired
+                .parse()
+                .unwrap_or_else(|_| panic!("{} desired value must parse as i64", spec.key));
+            assert!(
+                (spec.good)(desired),
+                "{} desired value {} should satisfy good",
+                spec.key,
+                spec.desired
+            );
+        }
+    }
+
+    #[test]
+    fn disable_preview_describes_relaxed_changes() {
+        let preview = disable_preview("SYS-101").expect("SYS-101 disable preview");
+        assert!(!preview.label.is_empty());
+        assert!(preview.summary.contains(SYSCTL_FILE));
+        assert!(preview.summary.to_lowercase().contains("reduced"));
+        assert!(preview.admin);
+        assert!(preview
+            .changes
+            .iter()
+            .any(|change| change.contains("sysctl --system")));
+        assert!(disable_preview("MAL-801").is_none());
+
+        if disable_supported("UPD-301") {
+            let preview = disable_preview("UPD-301").expect("UPD-301 disable preview");
+            assert!(!preview.label.is_empty());
+            assert!(preview.summary.to_lowercase().contains("reduced"));
+            assert!(preview.admin);
+            assert!(preview
+                .changes
+                .iter()
+                .any(|change| change.contains("20auto-upgrades")));
+        }
+    }
+
+    #[test]
+    fn disable_supported_covers_hardening_groups_only() {
+        for id in ["EXP-1001", "SYS-101", "SYS-102", "SYS-103"] {
+            assert!(disable_supported(id), "{id} should support disable");
+        }
+        assert!(disable_supported("sys-101"));
+        assert!(!disable_supported("MAL-801"));
+        assert!(!disable_supported("UPD-306"));
+        assert_eq!(
+            disable_supported("UPD-301"),
+            Path::new("/usr/bin/unattended-upgrade").exists()
+        );
     }
 
     #[test]

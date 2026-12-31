@@ -2374,14 +2374,13 @@ fn refresh_live(ui: &AppWindow, state: &mut State) {
     publish_live(ui, state);
 }
 
-const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
+const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "INT-603",
         "SSH key permissions",
         "File access",
         "Verifies that private SSH keys are readable only by their owner.",
         "Prevents silent theft of SSH credentials.",
-        false,
     ),
     (
         "EXP-1003",
@@ -2389,7 +2388,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "File access",
         "Verifies that credential stores and system configuration files are not world-readable.",
         "Protects secrets and service configuration on disk.",
-        false,
     ),
     (
         "INT-602",
@@ -2397,7 +2395,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "File access",
         "Checks system directories for files that any local user can modify.",
         "Stops local users hijacking system binaries or scripts.",
-        false,
     ),
     (
         "SYS-103",
@@ -2405,7 +2402,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "File access",
         "Checks symlink and hardlink restrictions and protected regular files.",
         "Prevents link-based privilege escalation.",
-        false,
     ),
     (
         "EXP-1001",
@@ -2413,7 +2409,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "Kernel",
         "Restricts unprivileged BPF, kernel pointer leaks, dmesg access and ptrace scope via a persistent sysctl drop-in.",
         "Reduces the local privilege-escalation surface.",
-        true,
     ),
     (
         "SYS-101",
@@ -2421,7 +2416,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "Kernel",
         "Checks address-space randomisation, non-executable mappings, stack protection and kernel pointer visibility.",
         "Limits exploitation of memory-corruption flaws.",
-        false,
     ),
     (
         "ACC-201",
@@ -2429,7 +2423,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "Network",
         "Checks whether an active host firewall policy is enforcing rules.",
         "Filters unwanted inbound connections.",
-        false,
     ),
     (
         "NET-501",
@@ -2437,7 +2430,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "Network",
         "Reviews services that listen on non-loopback interfaces.",
         "Reduces the remotely reachable attack surface.",
-        false,
     ),
     (
         "ACC-205",
@@ -2445,7 +2437,6 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "Access",
         "Reviews sudoers rules for broad passwordless or unbounded privilege grants.",
         "Limits privilege escalation through sudo.",
-        false,
     ),
     (
         "UPD-301",
@@ -2453,13 +2444,12 @@ const PROTECTION_SPECS: &[(&str, &str, &str, &str, &str, bool)] = &[
         "Updates",
         "Checks whether security updates are applied automatically or promptly.",
         "Shortens exposure to known vulnerabilities.",
-        false,
     ),
 ];
 
 fn protection_items(report: Option<&ScanReport>) -> Vec<ProtectionItem> {
     let mut rows = Vec::with_capacity(PROTECTION_SPECS.len());
-    for &(id, title, group, description, impact, actionable) in PROTECTION_SPECS {
+    for &(id, title, group, description, impact) in PROTECTION_SPECS {
         let status = report
             .and_then(|r| r.checks.iter().find(|c| c.meta.id == id))
             .map(|c| c.outcome.status);
@@ -2472,10 +2462,19 @@ fn protection_items(report: Option<&ScanReport>) -> Vec<ProtectionItem> {
             Some(Status::Skipped) => ("disabled", "NOT ACTIVE", "mute", false),
             None => ("ready", "NOT SCANNED", "mute", false),
         };
-        let can_apply = actionable
-            && report.is_some()
-            && !enabled
-            && matches!(state, "needs-review" | "disabled");
+        let can_apply = !enabled
+            && yata_core::remediate::fix_supported(id)
+            && (report.is_none() || matches!(state, "needs-review" | "disabled"));
+        let can_disable = enabled && yata_core::remediate::disable_supported(id);
+        let control_note: String = if can_apply || can_disable {
+            String::new()
+        } else if report.is_none() {
+            "SCAN FIRST".into()
+        } else if enabled {
+            "READ ONLY".into()
+        } else {
+            "MANUAL".into()
+        };
         rows.push(ProtectionItem {
             id: id.into(),
             title: title.into(),
@@ -2486,7 +2485,8 @@ fn protection_items(report: Option<&ScanReport>) -> Vec<ProtectionItem> {
             state_label: label.into(),
             tone: tone.into(),
             enabled,
-            locked: !can_apply,
+            locked: !control_note.is_empty(),
+            control_note: control_note.into(),
         });
     }
     rows
@@ -4291,6 +4291,124 @@ fn main() -> Result<(), slint::PlatformError> {
                                     "critical",
                                     "Remediation",
                                     &format!("Fix failed for {id}"),
+                                    "Could not start yata-cli (pkexec/sudo missing?).",
+                                );
+                                app.set_notice(
+                                    "Could not start yata-cli (pkexec/sudo missing?).".into(),
+                                );
+                            }
+                        }
+                        refresh_activity_if_view(&app);
+                    }
+                });
+            });
+        });
+    }
+
+    // Protection switch review: show the enable/disable plan before execution.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_protection_toggle_review(move |id: SharedString, enable: bool| {
+            let id = id.to_string();
+            if let Some(app) = weak.upgrade() {
+                let preview = if enable {
+                    match yata_core::remediate::fix_preview(&id) {
+                        Some(preview) => Some(preview),
+                        None => {
+                            app.set_notice(
+                                format!("No automated fix is available for {id}.").into(),
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    match yata_core::remediate::disable_preview(&id) {
+                        Some(preview) => Some(preview),
+                        None => {
+                            app.set_notice(
+                                format!("Disabling protection control {id} is not supported.")
+                                    .into(),
+                            );
+                            None
+                        }
+                    }
+                };
+                if let Some(preview) = preview {
+                    let title = preview.label.clone();
+                    let body = preview.body();
+                    app.set_pending_protection_id(id.into());
+                    app.set_pending_protection_enable(enable);
+                    app.set_pending_protection_title(title.into());
+                    app.set_pending_protection_body(body.into());
+                    app.set_protection_confirm(true);
+                }
+            }
+        });
+    }
+
+    // Explicit disable/revert execution. Runs on a background thread because
+    // it may trigger an administrator authentication prompt.
+    {
+        let weak = ui.as_weak();
+        ui.on_request_disable(move |id: SharedString| {
+            let id = id.to_string();
+            if let Some(app) = weak.upgrade() {
+                if app.get_action_busy() {
+                    app.set_notice("Another action is already running.".into());
+                    return;
+                }
+                app.set_action_busy(true);
+            }
+            let id_for_thread = id.clone();
+            let weak2 = weak.clone();
+            std::thread::spawn(move || {
+                let output = run_rooted_cli("disable", Some(&id_for_thread));
+                let result = output.map(|o| (o.status.code(), output_text(&o)));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = weak2.upgrade() {
+                        app.set_action_busy(false);
+                        match result {
+                            Some((code, text)) => {
+                                if code == Some(0) || code == Some(1) {
+                                    log_activity(
+                                        "fix",
+                                        "warning",
+                                        "Protections",
+                                        &format!("Disabled protection control {id}"),
+                                        &text,
+                                    );
+                                    let notice = if text.trim().is_empty() {
+                                        format!("Disabled protection control {id}.")
+                                    } else {
+                                        format!("Disabled protection control {id}. {text}")
+                                    };
+                                    app.set_notice(notice.into());
+                                    STATE.with(|st| {
+                                        let mut state = st.borrow_mut();
+                                        start_scan(&app, &mut state);
+                                    });
+                                } else {
+                                    log_activity(
+                                        "fix",
+                                        "critical",
+                                        "Protections",
+                                        &format!("Failed to disable protection control {id}"),
+                                        &text,
+                                    );
+                                    let notice = if text.trim().is_empty() {
+                                        format!("Failed to disable protection control {id}.")
+                                    } else {
+                                        format!("Failed to disable protection control {id}. {text}")
+                                    };
+                                    app.set_notice(notice.into());
+                                }
+                            }
+                            None => {
+                                log_activity(
+                                    "fix",
+                                    "critical",
+                                    "Protections",
+                                    &format!("Failed to disable protection control {id}"),
                                     "Could not start yata-cli (pkexec/sudo missing?).",
                                 );
                                 app.set_notice(

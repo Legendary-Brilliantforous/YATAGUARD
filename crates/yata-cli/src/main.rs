@@ -1,5 +1,5 @@
-//! Yata Guard command-line scanner. Scans are read-only; `fix` applies
-//! system changes only when explicitly requested.
+//! Yata Guard command-line scanner. Scans are read-only; `fix` and `disable`
+//! apply system changes only when explicitly requested.
 
 use clap::{Args, Parser, Subcommand};
 use std::fmt::Write as _;
@@ -43,6 +43,8 @@ enum Command {
     Explain { id: String },
     /// Apply automated hardening / fix for a security finding
     Fix { id: String },
+    /// Disable a protection control / revert its automated hardening
+    Disable { id: String },
     /// Apply pending system package updates through the distribution's package manager
     Update,
     /// Run the active background daemon monitor
@@ -194,6 +196,14 @@ fn run(cli: Cli) -> Result<i32, String> {
                 return reexec_root("fix", Some(&id));
             }
             let outcome = yata_core::remediate::remediate_detailed(&id);
+            report_outcome(&outcome);
+            Ok(exit_code_for(&outcome))
+        }
+        Command::Disable { id } => {
+            if !util::is_root() {
+                return reexec_root("disable", Some(&id));
+            }
+            let outcome = yata_core::remediate::disable_detailed(&id);
             report_outcome(&outcome);
             Ok(exit_code_for(&outcome))
         }
