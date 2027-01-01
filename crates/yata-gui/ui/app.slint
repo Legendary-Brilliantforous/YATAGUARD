@@ -1605,6 +1605,11 @@ export component AppWindow inherits Window {
                 NavItem { label: "Quarantine"; icon: "quarantine"; trailing: ""; tone: "none"; active: root.view == "quarantine"; picked => { root.navigate("quarantine"); } }
                 NavItem { label: "Activity Logs"; icon: "tasks"; trailing: ""; tone: "none"; active: root.view == "activity"; picked => { root.navigate("activity"); } }
                 NavItem { label: "Applications"; icon: "startup"; trailing: ""; tone: "none"; active: root.view == "apps"; picked => { root.navigate("apps"); } }
+                NavItem { label: "Real-time"; icon: "tasks"; trailing: ""; tone: "none"; active: root.view == "realtime"; picked => { root.navigate("realtime"); } }
+                NavItem { label: "Web"; icon: "download"; trailing: ""; tone: "info"; active: root.view == "web"; picked => { root.navigate("web"); } }
+                NavItem { label: "Ransomware"; icon: "quarantine"; trailing: ""; tone: "fail"; active: root.view == "ransomware"; picked => { root.navigate("ransomware"); } }
+                NavItem { label: "FIM"; icon: "scan"; trailing: ""; tone: "warning"; active: root.view == "fim"; picked => { root.navigate("fim"); } }
+                NavItem { label: "Compliance"; icon: "settings"; trailing: ""; tone: "pass"; active: root.view == "compliance"; picked => { root.navigate("compliance"); } }
 
                 Rectangle { height: 10px; background: transparent; }
 
@@ -5379,6 +5384,101 @@ export component AppWindow inherits Window {
                                     Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.blue; }
                                     Text { text: "Values are sampled from the running kernel. Yata Guard does not change sysctl settings here; hardening writes require the verified remediation and administrator authentication."; color: Theme.mute; font-family: "Inter"; font-size: 9.5px; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
                                 }
+                            }
+                        }
+                    }
+
+                    if root.view == "realtime" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 22px;
+                            padding-bottom: 28px;
+                            spacing: 12px;
+
+                            PageHeading {
+                                width: 100%;
+                                title: "Real-time";
+                                subtitle: "fanotify exec blocking, monitor-only fallback, process kill policy, policy and pending decisions via yata-cli protection";
+                            }
+                        }
+                    }
+
+                    if root.view == "web" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 22px;
+                            padding-bottom: 28px;
+                            spacing: 12px;
+
+                            PageHeading {
+                                width: 100%;
+                                title: "Web";
+                                subtitle: "blocklist/host blocking, download scanning, hijack detection";
+                            }
+                        }
+                    }
+
+                    if root.view == "ransomware" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 22px;
+                            padding-bottom: 28px;
+                            spacing: 12px;
+
+                            PageHeading {
+                                width: 100%;
+                                title: "Ransomware";
+                                subtitle: "canaries, backups, restore";
+                            }
+                        }
+                    }
+
+                    if root.view == "fim" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 22px;
+                            padding-bottom: 28px;
+                            spacing: 12px;
+
+                            PageHeading {
+                                width: 100%;
+                                title: "FIM";
+                                subtitle: "baseline capture and change diff";
+                            }
+                        }
+                    }
+
+                    if root.view == "compliance" : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 26px;
+                            padding-right: 26px;
+                            padding-top: 22px;
+                            padding-bottom: 28px;
+                            spacing: 12px;
+
+                            PageHeading {
+                                width: 100%;
+                                title: "Compliance";
+                                subtitle: "CIS-style controls evaluated from a scan";
                             }
                         }
                     }

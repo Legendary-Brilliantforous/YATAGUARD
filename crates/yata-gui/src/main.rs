@@ -1753,6 +1753,41 @@ fn refresh_page(ui: &AppWindow, state: &State) {
             "settings",
             "",
         )
+    } else if state.view == "realtime" {
+        (
+            "Real-time".to_string(),
+            "fanotify exec blocking, monitor-only fallback, process kill policy, policy and pending decisions via yata-cli protection".to_string(),
+            "realtime",
+            "",
+        )
+    } else if state.view == "web" {
+        (
+            "Web".to_string(),
+            "blocklist/host blocking, download scanning, hijack detection".to_string(),
+            "web",
+            "",
+        )
+    } else if state.view == "ransomware" {
+        (
+            "Ransomware".to_string(),
+            "canaries, backups, restore".to_string(),
+            "ransomware",
+            "",
+        )
+    } else if state.view == "fim" {
+        (
+            "FIM".to_string(),
+            "baseline capture and change diff".to_string(),
+            "fim",
+            "",
+        )
+    } else if state.view == "compliance" {
+        (
+            "Compliance".to_string(),
+            "CIS-style controls evaluated from a scan".to_string(),
+            "compliance",
+            "",
+        )
     } else if state.overview {
         let subtitle = if scanning {
             "Scanning this machine with read-only checks…".to_string()
@@ -3727,6 +3762,31 @@ fn main() -> Result<(), slint::PlatformError> {
                         state.view = "settings".to_string();
                         state.category = None;
                         state.settings_items = scan_settings();
+                    }
+                    "realtime" => {
+                        state.overview = false;
+                        state.view = "realtime".to_string();
+                        state.category = None;
+                    }
+                    "web" => {
+                        state.overview = false;
+                        state.view = "web".to_string();
+                        state.category = None;
+                    }
+                    "ransomware" => {
+                        state.overview = false;
+                        state.view = "ransomware".to_string();
+                        state.category = None;
+                    }
+                    "fim" => {
+                        state.overview = false;
+                        state.view = "fim".to_string();
+                        state.category = None;
+                    }
+                    "compliance" => {
+                        state.overview = false;
+                        state.view = "compliance".to_string();
+                        state.category = None;
                     }
                     "threats" => {
                         state.overview = false;
