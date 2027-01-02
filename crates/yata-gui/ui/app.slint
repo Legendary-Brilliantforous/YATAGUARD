@@ -109,6 +109,74 @@ component UsageCard inherits Rectangle {
     }
 }
 
+component PlatformStatusCard inherits Rectangle {
+    in property <string> title;
+    in property <string> status;
+    in property <string> detail;
+    width: 100%;
+    height: 116px;
+    border-radius: 12px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 3px;
+        height: 100%;
+        background: Theme.blue;
+    }
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 7px;
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { width: 7px; height: 7px; border-radius: 4px; background: Theme.blue; }
+            Text {
+                text: root.title;
+                color: Theme.dim;
+                font-family: "Inter";
+                font-size: 9px;
+                font-weight: 700;
+                letter-spacing: 0.8px;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "LOCAL SERVICE";
+                color: Theme.mute;
+                font-family: "Inter";
+                font-size: 8px;
+                font-weight: 700;
+                letter-spacing: 0.6px;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.status;
+            color: Theme.text;
+            font-family: "Inter";
+            font-size: 12px;
+            font-weight: 600;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.detail;
+            color: Theme.mute;
+            font-family: "Inter";
+            font-size: 9.5px;
+            overflow: elide;
+        }
+    }
+}
+
 component ConnectionRow inherits Rectangle {
     in property <ConnectionItem> item;
     in property <bool> selected: false;
@@ -1208,6 +1276,7 @@ export component AppWindow inherits Window {
     in-out property <string> notice: "";
     in-out property <string> page-title: "Security overview";
     in-out property <string> page-subtitle: "Run a scan to inspect this machine";
+    in-out property <string> platform-status: "Checking local protection service…";
 
     in-out property <string> score-text: "–";
     in-out property <string> grade-text: "-";
@@ -5404,6 +5473,12 @@ export component AppWindow inherits Window {
                                 title: "Real-time";
                                 subtitle: "fanotify exec blocking, monitor-only fallback, process kill policy, policy and pending decisions via yata-cli protection";
                             }
+                            PlatformStatusCard {
+                                width: 100%;
+                                title: "LOCAL PROTECTION SERVICE";
+                                status: root.platform-status;
+                                detail: "Local socket status with saved-state fallback; opening this page does not start a scan.";
+                            }
                         }
                     }
 
@@ -5422,6 +5497,12 @@ export component AppWindow inherits Window {
                                 width: 100%;
                                 title: "Web";
                                 subtitle: "blocklist/host blocking, download scanning, hijack detection";
+                            }
+                            PlatformStatusCard {
+                                width: 100%;
+                                title: "LOCAL PLATFORM STATUS";
+                                status: root.platform-status;
+                                detail: "Guard service state is shown from local IPC; web controls are not inferred.";
                             }
                         }
                     }
@@ -5442,6 +5523,12 @@ export component AppWindow inherits Window {
                                 title: "Ransomware";
                                 subtitle: "canaries, backups, restore";
                             }
+                            PlatformStatusCard {
+                                width: 100%;
+                                title: "LOCAL PLATFORM STATUS";
+                                status: root.platform-status;
+                                detail: "Guard service state is local-only; no canary or backup scan is started.";
+                            }
                         }
                     }
 
@@ -5461,6 +5548,12 @@ export component AppWindow inherits Window {
                                 title: "FIM";
                                 subtitle: "baseline capture and change diff";
                             }
+                            PlatformStatusCard {
+                                width: 100%;
+                                title: "LOCAL PLATFORM STATUS";
+                                status: root.platform-status;
+                                detail: "Guard service state is local-only; no baseline scan or file watch is started.";
+                            }
                         }
                     }
 
@@ -5479,6 +5572,12 @@ export component AppWindow inherits Window {
                                 width: 100%;
                                 title: "Compliance";
                                 subtitle: "CIS-style controls evaluated from a scan";
+                            }
+                            PlatformStatusCard {
+                                width: 100%;
+                                title: "LOCAL PLATFORM STATUS";
+                                status: root.platform-status;
+                                detail: "Guard service state is local-only; compliance results still require a scan.";
                             }
                         }
                     }

@@ -17,6 +17,8 @@ use yata_core::service::{socket_request, Decision, ServicePaths, ServiceRequest,
 use yata_core::util;
 use yata_core::{all_checks, run_scan, ScanContext};
 
+mod platform;
+
 #[derive(Parser)]
 #[command(
     name = "yata-cli",
@@ -60,6 +62,66 @@ enum Command {
     },
     /// Restore a quarantined item (rollback)
     Restore { id: String },
+    /// Manage the native host firewall policy and inspect connections
+    Firewall {
+        #[command(subcommand)]
+        action: platform::FirewallAction,
+    },
+    /// Manage web blocklists, hosts integration, download scanning and hijack checks
+    Web {
+        #[command(subcommand)]
+        action: platform::WebAction,
+    },
+    /// Manage ransomware canaries and backups / restore files
+    Ransomware {
+        #[command(subcommand)]
+        action: platform::RansomwareAction,
+    },
+    /// Manage file integrity monitoring config, baselines and scans
+    Fim {
+        #[command(subcommand)]
+        action: platform::FimAction,
+    },
+    /// Evaluate CIS-style compliance controls from a scan or report
+    Compliance {
+        #[command(subcommand)]
+        action: platform::ComplianceAction,
+    },
+    /// Verify, apply and create signed reputation feed packs
+    Feed {
+        #[command(subcommand)]
+        action: platform::FeedAction,
+    },
+    /// Verify signed offline update packs
+    Updates {
+        #[command(subcommand)]
+        action: platform::UpdatesAction,
+    },
+    /// Stage, list, delete and upload malware samples
+    Samples {
+        #[command(subcommand)]
+        action: platform::SamplesAction,
+    },
+    /// Manage scheduled automation tasks
+    Schedule {
+        #[command(subcommand)]
+        action: platform::ScheduleAction,
+    },
+    /// Export protection events for SIEM ingestion
+    Export {
+        #[command(subcommand)]
+        action: platform::ExportAction,
+    },
+    /// Configure the local automation API and token
+    Api {
+        #[command(subcommand)]
+        action: platform::ApiAction,
+    },
+    /// Configure signed webhook delivery
+    Webhook {
+        #[command(subcommand)]
+        action: platform::WebhookAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -272,6 +334,18 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
+        Command::Firewall { action } => platform::run_firewall(action),
+        Command::Web { action } => platform::run_web(action),
+        Command::Ransomware { action } => platform::run_ransomware(action),
+        Command::Fim { action } => platform::run_fim(action),
+        Command::Compliance { action } => platform::run_compliance(action),
+        Command::Feed { action } => platform::run_feed(action),
+        Command::Updates { action } => platform::run_updates(action),
+        Command::Samples { action } => platform::run_samples(action),
+        Command::Schedule { action } => platform::run_schedule(action),
+        Command::Export { action } => platform::run_export(action),
+        Command::Api { action } => platform::run_api(action),
+        Command::Webhook { action } => platform::run_webhook(action),
         Command::Scan(args) => {
             if args.elevated && !util::is_root() {
                 return reexec_elevated(&args);

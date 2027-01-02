@@ -28,6 +28,7 @@ use yata_core::threat::ThreatHit;
 use yata_core::util;
 
 mod fanotify;
+mod platform;
 
 const RECENT_EVENT_CAP: usize = 500;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -201,6 +202,25 @@ fn run(args: Args) -> Result<(), String> {
         let p = paths.clone();
         handles.push(thread::spawn(move || run_process_monitor(s, p, interval)));
     }
+    {
+        let s = shared.clone();
+        let p = paths.clone();
+        handles.push(thread::spawn(move || {
+            platform::run_firewall_guard(s, p, interval)
+        }));
+    }
+    {
+        let s = shared.clone();
+        let p = paths.clone();
+        handles.push(thread::spawn(move || {
+            platform::run_platform_scheduler(s, p, interval)
+        }));
+    }
+    {
+        let s = shared.clone();
+        let p = paths.clone();
+        handles.push(thread::spawn(move || platform::run_local_api(s, p)));
+    }
 
     let mut last_heartbeat = Instant::now();
     while !stop_requested() {
@@ -322,6 +342,7 @@ fn publish_event(
     event: ServiceEvent,
 ) -> ServiceEvent {
     let _ = append_event(paths, &event);
+    platform::forward_webhook_if_configured(paths, &event);
     let snapshot = {
         let mut s = lock_shared(shared);
         s.status.events_total = s.status.events_total.saturating_add(1);
@@ -1289,11 +1310,37 @@ fn process_close_write(shared: &Arc<Mutex<Shared>>, paths: &ServicePaths, pid: i
         let mut s = lock_shared(shared);
         s.cache.scan_cached(path)
     };
+    let path_text = path.to_string_lossy().into_owned();
     if scan.verdict == ScanVerdict::Allow {
+        let download = yata_core::web::scan_download(path);
+        if !download.safe {
+            let note = download
+                .hits
+                .first()
+                .map(|hit| hit.note.clone())
+                .filter(|note| !note.is_empty())
+                .unwrap_or_else(|| download.verdict.clone());
+            let rule = format!("download-{}", download.verdict);
+            publish_event(
+                shared,
+                paths,
+                make_event(
+                    "download_suspicious",
+                    &path_text,
+                    pid,
+                    &download.verdict,
+                    "Download",
+                    &rule,
+                    "medium",
+                    &note,
+                    "monitor",
+                    false,
+                ),
+            );
+        }
         return;
     }
     let (class, rule, severity, note) = hit_fields(&scan.hits);
-    let path_text = path.to_string_lossy().into_owned();
     publish_event(
         shared,
         paths,

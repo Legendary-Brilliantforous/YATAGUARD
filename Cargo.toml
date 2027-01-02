@@ -19,6 +19,7 @@ slint-build = "1.19"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 ring = "0.17"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 
 [profile.release]
 opt-level = "z"

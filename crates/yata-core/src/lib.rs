@@ -12,6 +12,7 @@
 //! every fix requires administrator privileges and confirmation.
 
 pub mod activity;
+pub mod api;
 pub mod apps;
 pub mod checks;
 pub mod compliance;
@@ -19,12 +20,15 @@ pub mod context;
 pub mod cve;
 pub mod daemon;
 pub mod engine;
+pub mod feed;
 pub mod fim;
+pub mod firewall;
 pub mod model;
 pub mod quarantine;
 pub mod ransomware;
 pub mod realtime;
 pub mod remediate;
+pub mod schedule;
 pub mod service;
 pub mod startup;
 pub mod threat;

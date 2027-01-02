@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use slint::{ModelRc, SharedString, VecModel};
 use yata_core::context::ActivityUpdate;
 use yata_core::model::{Category, CheckMeta, CheckReport, Detail, Grade, ScanReport, Status};
+use yata_core::service::{send_request, EngineMode, ServicePaths, ServiceRequest};
 use yata_core::{all_checks, run_scan, HostInfo, ScanContext, VERSION};
 
 const MAX_DETAILS: usize = 80;
@@ -1673,6 +1674,78 @@ fn publish_threat_prompt(ui: &AppWindow, state: &State) {
     ui.set_threat_body("".into());
 }
 
+fn platform_status() -> String {
+    let paths = ServicePaths::default_paths();
+    let status_text = match send_request(
+        &paths.socket_path(),
+        &ServiceRequest::Status,
+        Duration::from_millis(400),
+    ) {
+        Ok(response) => match response.status {
+            Some(status) => {
+                let health = if status.paused {
+                    "Paused"
+                } else if status.healthy {
+                    "Healthy"
+                } else {
+                    "Needs attention"
+                };
+                let mode = match status.mode {
+                    EngineMode::Fanotify => "fanotify",
+                    EngineMode::MonitorOnly => "monitor-only",
+                };
+                let activity = if status.paused { "paused" } else { "active" };
+                let summary = format!(
+                    "{health} · {mode} · {activity} · {} roots · {} pending · {} blocked",
+                    status.watched_roots.len(),
+                    status.pending_count,
+                    status.blocked_total
+                );
+                let message = if !response.message.trim().is_empty() {
+                    response.message.trim()
+                } else {
+                    status.message.trim()
+                };
+                if (!response.ok || !status.healthy) && !message.is_empty() {
+                    format!("{summary} · {message}")
+                } else {
+                    summary
+                }
+            }
+            None if response.message.trim().is_empty() => {
+                "Protection service did not provide a status snapshot".to_string()
+            }
+            None => format!(
+                "Protection service status unavailable · {}",
+                response.message
+            ),
+        },
+        Err(_) => match yata_core::service::read_status(&paths) {
+            Some(status) if Path::new(&format!("/proc/{}", status.pid)).exists() => {
+                let health = if status.healthy {
+                    "healthy"
+                } else {
+                    "needs attention"
+                };
+                let mode = match status.mode {
+                    EngineMode::Fanotify => "fanotify",
+                    EngineMode::MonitorOnly => "monitor-only",
+                };
+                let activity = if status.paused { "paused" } else { "active" };
+                format!(
+                    "Socket unavailable · last local state {health} · {mode} · {activity} · {} roots · {} pending · {} blocked",
+                    status.watched_roots.len(),
+                    status.pending_count,
+                    status.blocked_total
+                )
+            }
+            Some(_) | None => "Protection service is not running".to_string(),
+        },
+    };
+
+    status_text
+}
+
 fn refresh_page(ui: &AppWindow, state: &State) {
     let scanning = state.scanning();
     let (title, subtitle, view, active_category) = if state.view == "tasks" {
@@ -1837,6 +1910,12 @@ fn refresh_page(ui: &AppWindow, state: &State) {
     ui.set_active_category(active_category.into());
     ui.set_page_title(title.into());
     ui.set_page_subtitle(subtitle.into());
+    if matches!(
+        view,
+        "realtime" | "web" | "ransomware" | "fim" | "compliance"
+    ) {
+        ui.set_platform_status(platform_status().into());
+    }
     publish_threat_prompt(ui, state);
 }
 
